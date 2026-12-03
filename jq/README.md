@@ -119,15 +119,18 @@ commits which are pushed directly keep an earlier one.
 `raw.json` is the frame of the report and what GitHub returned, unprocessed:
 
 ```json
-{"schema": 6, "repo": "envoyproxy/envoy",
+{"schema": 7, "repo": "envoyproxy/envoy",
  "period": "week", "frame": "2026-11-15", "complete": true,
  "generated": "2026-11-22T02:01:00Z",
  "since": "2026-11-15T00:00:00Z", "until": "2026-11-22T00:00:00Z",
  "branches": {"main": [{"sha": "...", "date": "...", "title": "...",
                         "checks": [{"name": "Envoy/Checks", "status": "COMPLETED",
                                     "conclusion": "FAILURE", "run_id": "123",
-                                    "text": "..."}]}]},
- "jobs": {"123": [{"name": "...", "conclusion": "failure"}]}}
+                                    "text": "...", "started": "...",
+                                    "completed": "..."}]}]},
+ "jobs": {"123": [{"name": "...", "conclusion": "failure", "id": 456,
+                   "started": "...", "completed": "...",
+                   "runner": "ubuntu-24.04"}]}}
 ```
 
 `period` is `week`, `month` or `year`, and `complete` is false for a period
@@ -148,6 +151,18 @@ What is counted:
   check's text) do not fail their check, so are in no rate, and are listed
   apart.
 - A branch other than `main` only if it had CI in the period.
+
+How long things took is in seconds:
+
+- A workflow's check is started when the workflow is requested, so its time
+  is from then until it finished, queueing included.
+- Only runs which passed are timed for a workflow: each day has their
+  `durations`, and the workflow its `duration` (`median`, `p90`, `max`) over
+  the period. One which failed or was cancelled stopped early, and how long
+  it took is with it in `failures`, as is how long each failed job ran for,
+  its `id` and its `runner`.
+- A year has the `days` of its months, so its times are of every run in it.
+  It has no `history`, which is per commit.
 
 A week's summary has a cell per commit, a month's a cell per day and rates
 per week, and a year's a cell per week and rates per month.

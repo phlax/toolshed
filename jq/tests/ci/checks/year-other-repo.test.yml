@@ -2,7 +2,7 @@ name: ci/checks year refuses the reports of another repository
 imports:
 - ci/checks
 input:
-  schema: 6
+  schema: 7
   repo: envoyproxy/envoy
   period: month
   frame: 2026-11
@@ -20,6 +20,8 @@ input:
         status: COMPLETED
         conclusion: FAILURE
         run_id: '103'
+        started: '2026-11-15T09:01:00Z'
+        completed: '2026-11-15T09:36:00Z'
         text: |-
           ## Check run finished
 
@@ -30,6 +32,8 @@ input:
         status: COMPLETED
         conclusion: SUCCESS
         run_id: '104'
+        started: '2026-11-15T09:01:00Z'
+        completed: '2026-11-15T09:41:00Z'
         text: |-
           ## Check run finished
 
@@ -50,6 +54,8 @@ input:
         status: COMPLETED
         conclusion: SUCCESS
         run_id: '101'
+        started: '2026-11-15T09:01:00Z'
+        completed: '2026-11-15T09:26:00Z'
         text: |-
           ## Check run finished
 
@@ -60,6 +66,8 @@ input:
         status: COMPLETED
         conclusion: SUCCESS
         run_id: '102'
+        started: '2026-11-15T09:01:00Z'
+        completed: '2026-11-15T09:31:00Z'
         text: |-
           ## Check run finished
 
@@ -68,6 +76,8 @@ input:
         status: COMPLETED
         conclusion: CANCELLED
         run_id: '105'
+        started: '2026-11-15T09:01:00Z'
+        completed: '2026-11-15T09:11:00Z'
         text: |-
           ## Check run finished
 
@@ -84,6 +94,8 @@ input:
         status: COMPLETED
         conclusion: SUCCESS
         run_id: '100'
+        started: '2026-11-15T09:01:00Z'
+        completed: '2026-11-15T09:21:00Z'
         text: |-
           ## Check run finished
 
@@ -92,6 +104,8 @@ input:
         status: COMPLETED
         conclusion: FAILURE
         run_id: '99'
+        started: '2026-11-15T09:01:00Z'
+        completed: '2026-11-15T09:16:00Z'
         text: |-
           ## Check run finished
 
@@ -110,6 +124,8 @@ input:
         status: COMPLETED
         conclusion: SUCCESS
         run_id: '200'
+        started: '2026-11-15T09:01:00Z'
+        completed: '2026-11-15T09:31:00Z'
         text: |-
           ## Check run finished
 
@@ -118,6 +134,8 @@ input:
         status: COMPLETED
         conclusion: SUCCESS
         run_id: '199'
+        started: '2026-11-15T09:01:00Z'
+        completed: '2026-11-15T09:26:00Z'
         text: |-
           ## Check run finished
 
@@ -130,6 +148,8 @@ input:
         status: COMPLETED
         conclusion: SUCCESS
         run_id: '100'
+        started: '2026-11-15T09:01:00Z'
+        completed: '2026-11-15T09:21:00Z'
         text: |-
           ## Check run finished
 
@@ -143,17 +163,41 @@ input:
     '103':
     - name: Check (postsubmit/main@ccc3333) / asan / ./ci/do_ci.sh asan
       conclusion: failure
+      id: 9001
+      started: '2026-11-15T09:02:00Z'
+      completed: '2026-11-15T09:07:00Z'
+      runner: ubuntu-24.04
     - name: Check (postsubmit/main@ccc3333) / OpenSSL (test) / ./ci/do_ci.sh openssl.test
       conclusion: failure
+      id: 9002
+      started: '2026-11-15T09:02:00Z'
+      completed: '2026-11-15T09:08:00Z'
+      runner: ubuntu-24.04
     - name: Check (postsubmit/main@ccc3333) / tsan / ./ci/do_ci.sh tsan
       conclusion: success
+      id: 9003
+      started: '2026-11-15T09:02:00Z'
+      completed: '2026-11-15T09:09:00Z'
+      runner: ubuntu-24.04
     - name: request / complete
       conclusion: failure
+      id: 9004
+      started: '2026-11-15T09:02:00Z'
+      completed: '2026-11-15T09:10:00Z'
+      runner: ubuntu-24.04
     '101':
     - name: Check (postsubmit/main@bbb2222) / OpenSSL (build) / ./ci/do_ci.sh openssl.build
       conclusion: failure
+      id: 9005
+      started: '2026-11-15T09:02:00Z'
+      completed: '2026-11-15T09:11:00Z'
+      runner: ubuntu-24.04
     - name: request / complete
       conclusion: success
+      id: 9006
+      started: '2026-11-15T09:02:00Z'
+      completed: '2026-11-15T09:12:00Z'
+      runner: ubuntu-24.04
 expression: 'checks::report as $november | [$november] | try checks::year({repo: "envoyproxy/envoy-ci-staging",
   frame: "2026", generated: "2026-11-20T12:00:00Z"}) catch .'
 expected: The monthly reports for 2026 are for envoyproxy/envoy, not envoyproxy/envoy-ci-staging

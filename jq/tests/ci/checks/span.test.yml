@@ -1,0 +1,19 @@
+name: ci/checks duration and span are how long the runs of a workflow took
+imports:
+- ci/checks
+input:
+  none: []
+  one: [90]
+  ten: [600, 60, 120, 180, 240, 300, 360, 420, 480, 5400]
+expression: 'map_values(checks::duration) + {spans: [null, 29, 30, 3540, 3599, 5400, 86400] | map(checks::span)}'
+expected:
+  none: null
+  one:
+    median: 90
+    p90: 90
+    max: 90
+  ten:
+    median: 300
+    p90: 600
+    max: 5400
+  spans: ['', 0m, 1m, 59m, 1h 0m, 1h 30m, 24h 0m]

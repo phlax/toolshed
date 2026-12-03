@@ -34,6 +34,8 @@ input:
               status: COMPLETED
               conclusion: SUCCESS
               externalId: '123'
+              startedAt: '2026-11-24T10:01:00Z'
+              completedAt: '2026-11-24T10:31:00Z'
               text: 'Envoy/Checks (postsubmit/main@aaa)'
         - checkRuns:
             pageInfo: {hasNextPage: false}
@@ -42,10 +44,12 @@ input:
               status: IN_PROGRESS
               conclusion: null
               externalId: '124'
+              startedAt: '2026-11-24T10:01:00Z'
+              completedAt: null
               text: null
 expression: '. as $in | .frame | checks::raw("envoyproxy/envoy"; $in.branches; $in.commits)'
 expected:
-  schema: 6
+  schema: 7
   repo: envoyproxy/envoy
   period: week
   frame: '2026-11-22'
@@ -64,11 +68,15 @@ expected:
         conclusion: SUCCESS
         run_id: '123'
         text: 'Envoy/Checks (postsubmit/main@aaa)'
+        started: '2026-11-24T10:01:00Z'
+        completed: '2026-11-24T10:31:00Z'
       - name: Envoy/Publish
         status: IN_PROGRESS
         conclusion: null
         run_id: '124'
         text: null
+        started: '2026-11-24T10:01:00Z'
+        completed: null
     release/v1.40:
     - sha: bbb
       date: '2026-11-23T10:00:00Z'

@@ -22,15 +22,22 @@
 #
 #   {schema, repo, period, frame, complete, generated, since, until,
 #    branches: {<branch>: [{sha, date, title,
-#                           checks: [{name, status, conclusion, run_id, text}]}]},
-#    jobs: {<run id>: [{name, conclusion}]}}
+#                           checks: [{name, status, conclusion, run_id, text,
+#                                     started, completed}]}]},
+#    jobs: {<run id>: [{name, conclusion, id, started, completed, runner}]}}
 #
 # `status` and `conclusion` are as the GraphQL API gives them for a check run
 # (`COMPLETED`, `SUCCESS`), and a job's `conclusion` as the REST API does
 # (`failure`). `period` is `week`, `month` or `year`, and the times are
 # `%Y-%m-%dT%H:%M:%SZ`.
+#
+# How long something took is in seconds. A check is started when its workflow
+# is requested, so that of a workflow is from then until it finished, queueing
+# included, and that of a job is of the job alone. Only workflows which passed
+# are timed for `durations`, as one which failed or was cancelled stopped
+# early: how long those took is with each of `failures`.
 
-def SCHEMA: 6;
+def SCHEMA: 7;
 
 def OUTCOMES: ["success", "failure", "cancelled", "pending", "other"];
 
@@ -89,6 +96,14 @@ def outcome:
 
 def is_digits: test("^[0-9]+$");
 
+# Seconds from `started` to `completed`, if it was both.
+def seconds:
+  if (.started // "") != "" and (.completed // "") != "" then
+    (.completed | fromdate) - (.started | fromdate)
+  else
+    null
+  end;
+
 # A fetched commit as its checks for the branch, or nothing if it is not the
 # branch's.
 #
@@ -110,6 +125,7 @@ def commit($branch):
       | {workflow: .name,
          outcome: $outcome,
          run_id: ((.run_id // "") | tostring),
+         seconds: seconds,
          allowed: allowed}]) as $checks
   | (any($known[]; .[1].kind == "postsubmit" and .[1].ref != $branch)) as $elsewhere
   | if $elsewhere and ($checks | length) == 0 then
@@ -137,25 +153,33 @@ def runs:
 # `Check (postsubmit/main@1e013e6) / asan / ...` -> `Check / asan / ...`
 def job_name: gsub("\\s*\\((?:postsubmit|pr)/[^)]*\\)"; "");
 
-# Add the names of the run's failed jobs to a check, apart from those which
-# were allowed to fail.
+# A fetched job as it is reported: `{name, id, seconds, runner}`, without what
+# is not known of it.
+def job:
+  {name: (.name | job_name)}
+  + ({id, seconds: seconds, runner} | with_entries(select(.value != null)));
+
+# Add the run's failed jobs to a check, apart from those which were allowed to
+# fail.
 def with_jobs($jobs):
   if $jobs == null then
     .
   else
-    ([$jobs[] | select(.conclusion == "failure") | .name | job_name] | sort) as $failed
+    ([$jobs[] | select(.conclusion == "failure") | job] | sort_by(.name)) as $failed
     | ([.allowed[]
         | ascii_downcase
         | split("[-_]"; null)[]
         | select(. != "" and (. as $word | GENERIC_WORDS | index($word) | not))]
        | unique) as $words
     | ([$failed[]
-        | select(ascii_downcase as $job
+        | select((.name | ascii_downcase) as $job
                  | any($words[]; . as $word | $job | contains($word)))]) as $allowed
     | .allowed_jobs = $allowed
     | if .outcome == "failure" then
         ($failed - $allowed) as $required
-        | .failed_jobs = (($required - [FINISH_JOB]) | if length > 0 then . else $required end)
+        | .failed_jobs = (
+            [$required[] | select(.name != FINISH_JOB)]
+            | if length > 0 then . else $required end)
       else . end
   end;
 
@@ -206,7 +230,29 @@ def counts(checks; f):
 def jobs_of(checks):
   [checks]
   | by_name(.workflow)
-  | map_values(map(.jobs[]) | most_common);
+  | map_values(map(.jobs[].name) | most_common);
+
+# The item of a sorted list which `$part` of it (0.9: 90%) is no more than.
+def nearest($part): .[[(length * $part | ceil) - 1, 0] | max];
+
+# How long a workflow took, from how long each run of it did.
+def duration:
+  sort
+  | if length == 0 then null else {median: nearest(0.5), p90: nearest(0.9), max: last} end;
+
+# `counts`, with how long each run which passed took.
+def timed(checks; f):
+  ([checks | select(.outcome == "success" and .seconds != null)]
+   | by_name(f)
+   | map_values(map(.seconds) | sort)) as $durations
+  | counts(checks; f)
+  | with_entries(.value.durations = ($durations[.key] // []));
+
+# Add how long each workflow took over `$days`, which are those of a branch.
+def with_durations($days):
+  with_entries(
+    .key as $name
+    | .value.duration = ([$days[].workflows[$name] | select(.) | .durations[]] | duration));
 
 # A branch's commits, with their checks, as its pass rates.
 def aggregate:
@@ -219,13 +265,15 @@ def aggregate:
       | select(.allowed | length > 0)
       | {sha: $commit.sha,
          date: $commit.date,
+         title: $commit.title,
          workflow,
          run_id,
+         seconds,
          # Not a failure of the check, so not in any rate, but worth seeing.
          jobs: (if ((.allowed_jobs // []) | length) > 0 then
                   .allowed_jobs
                 else
-                  .allowed
+                  .allowed | map({name: .})
                 end)}]) as $allowed
   | ([$commits[]
       | . as $commit
@@ -233,29 +281,34 @@ def aggregate:
       | select(.outcome == "failure")
       | {sha: $commit.sha,
          date: $commit.date,
+         title: $commit.title,
          workflow,
          run_id,
+         seconds,
          jobs: (.failed_jobs // [])}]) as $failures
+  | ($commits
+     | by_name(.date[:10])
+     | map_values(
+         ([.[] | select(.checks | length > 0)] | length) as $day_with_ci
+         | ([.[] | select(not_green)] | length) as $day_not_green
+         | {commits: length,
+            commits_with_ci: $day_with_ci,
+            commits_not_green: $day_not_green,
+            commits_pass_rate: commits_rate($day_with_ci; $day_not_green),
+            workflows: timed(.[].checks[]; .workflow)})) as $days
   | {commits: ($commits | length),
      commits_with_ci: $with_ci,
      commits_not_green: $not_green,
      commits_pass_rate: commits_rate($with_ci; $not_green),
      total: sum($commits[].checks[] | {(.outcome): 1}),
      groups: counts($commits[].checks[]; .workflow | split("/")[0]),
-     workflows: counts($commits[].checks[]; .workflow),
+     workflows: (counts($commits[].checks[]; .workflow) | with_durations($days)),
      failed_jobs: jobs_of($failures[]),
      allowed_failed_jobs: jobs_of($allowed[]),
-     history: ($commits | sort_by(.date) | map({sha, date, checks: (.checks | by_workflow)})),
-     days: ($commits
-            | by_name(.date[:10])
-            | map_values(
-                ([.[] | select(.checks | length > 0)] | length) as $day_with_ci
-                | ([.[] | select(not_green)] | length) as $day_not_green
-                | {commits: length,
-                   commits_with_ci: $day_with_ci,
-                   commits_not_green: $day_not_green,
-                   commits_pass_rate: commits_rate($day_with_ci; $day_not_green),
-                   workflows: counts(.[].checks[]; .workflow)})),
+     history: ($commits
+               | sort_by(.date)
+               | map({sha, date, title, checks: (.checks | by_workflow)})),
+     days: $days,
      failures: $failures,
      allowed_failures: $allowed};
 
@@ -297,7 +350,8 @@ def merge:
           | to_entries
           | sort_by(-.value)
           | from_entries);
-    ([$parts[].commits_with_ci] | add) as $with_ci
+    ([$parts[].days | to_entries | sort_by(.key)[]] | from_entries) as $days
+    | ([$parts[].commits_with_ci] | add) as $with_ci
     | ([$parts[].commits_not_green] | add) as $not_green
     | {commits: ([$parts[].commits] | add),
        commits_with_ci: $with_ci,
@@ -305,12 +359,11 @@ def merge:
        commits_pass_rate: commits_rate($with_ci; $not_green),
        total: sum($parts[].total),
        groups: summed(.groups),
-       workflows: summed(.workflows),
+       workflows: (summed(.workflows) | with_durations($days)),
        failed_jobs: counted(.failed_jobs),
        allowed_failed_jobs: counted(.allowed_failed_jobs),
-       # Per commit, which a year has too many of to show.
-       history: [],
-       days: ([$parts[].days | to_entries | sort_by(.key)[]] | from_entries),
+       # No `history`: it is per commit, which a year has too many of.
+       days: $days,
        failures: [$parts[].failures[]],
        allowed_failures: [$parts[].allowed_failures[]]};
 
@@ -499,7 +552,9 @@ def COMMITS_QUERY:
    "                nodes {",
    "                  checkRuns(first: 100, filterBy: {checkType: ALL}) {",
    "                    pageInfo { hasNextPage }",
-   "                    nodes { name status conclusion externalId text }",
+   "                    nodes {",
+   "                      name status conclusion externalId text startedAt completedAt",
+   "                    }",
    "                  }",
    "                }",
    "              }",
@@ -636,7 +691,13 @@ def fetched_commit:
      date: .committedDate,
      title: .messageHeadline,
      checks: [.checkSuites.nodes[].checkRuns.nodes[]
-              | {name, status, conclusion, run_id: .externalId, text}]}
+              | {name,
+                 status,
+                 conclusion,
+                 run_id: .externalId,
+                 text,
+                 started: .startedAt,
+                 completed: .completedAt}]}
   end;
 
 # The frame, which is the input, and what was fetched for `commit_requests`,
@@ -660,7 +721,14 @@ def job_requests:
         paged: "jobs"}];
 
 # What was fetched for `job_requests` as the jobs of a raw report.
-def fetched_jobs: map_values(map({name, conclusion}));
+def fetched_jobs:
+  map_values(
+    map({name,
+         conclusion,
+         id,
+         started: .started_at,
+         completed: .completed_at,
+         runner: ((.labels // []) | if length > 0 then join(",") else null end)}));
 
 
 # Summary
@@ -683,8 +751,22 @@ def coloured:
 
 def rate_cell: if . == null then NO_CHECK else at_least(RATE_CELLS) end;
 
+# `5400` -> `1h 30m`
+def span:
+  if . == null then
+    ""
+  else
+    (. / 60 | round) as $minutes
+    | if $minutes < 60 then
+        "\($minutes)m"
+      else
+        "\($minutes / 60 | floor)h \($minutes % 60)m"
+      end
+  end;
+
 def row($name):
-  "| \($name) | \(.success) | \(.failure) | \(.cancelled) | \(.pass_rate | pct) |";
+  "| \($name) | \(.success) | \(.failure) | \(.cancelled) | \(.pass_rate | pct) "
+  + "| \(.duration.median | span) | \(.duration.p90 | span) |";
 
 # Workflows which were not all green, and the rest.
 def noisy: [.workflows | to_entries[] | select(.value.failure > 0 or .value.cancelled > 0) | .key];
@@ -805,7 +887,7 @@ def jobs_trend($buckets):
   | ([.failures[]
       | $bucket_of[.date[:10]] as $bucket
       | .jobs[]
-      | {job: job_label, $bucket}]
+      | {job: (.name | job_label), $bucket}]
      | by_name(.job)
      | to_entries
      | sort_by([-(.value | length), .key])
@@ -895,11 +977,13 @@ def branch_summary($report; $branch):
   + if .commits_with_ci == 0 then
       []
     else
-      ["| Workflow | Pass | Fail | Cancelled | Pass rate |",
-       "|---|---:|---:|---:|---:|",
+      ["| Workflow | Pass | Fail | Cancelled | Pass rate | Median | 90% within |",
+       "|---|---:|---:|---:|---:|---:|---:|",
        (.workflows | to_entries[] | .key as $name | .value | row($name)),
        (.groups | to_entries[] | .key as $name | .value | row("**\($name)/\\***")),
        (.total | row("**All jobs**")),
+       "",
+       "Times are of the runs which passed, from being requested until finished.",
        ""]
       + (if $view == null then
            strip
