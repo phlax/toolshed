@@ -316,6 +316,14 @@ a.to-run { white-space: nowrap; }
 .line .grid.base, .columns .grid.base { stroke-dasharray: none; }
 .list tr.quiet th, .list tr.quiet td { color: var(--muted); font-weight: normal; }
 
+/* Who is on-call: each shift a line, and the one it is now stands out. */
+.shifts td, .shifts th { border-bottom: 1px solid var(--line); }
+.shifts td:nth-child(-n+2) { width: 1%; white-space: nowrap; padding-right: 1.5em; font-variant-numeric: tabular-nums; }
+.shifts th { width: 1%; white-space: nowrap; padding-right: 1.5em; font-weight: normal; }
+.shifts tr.now td, .shifts tr.now th { font-weight: 700; }
+.badge a.person { color: var(--text); }
+header .badges.oncall a { color: var(--text); }
+
 /* The jobs of a failed run, and whether each is allowed to fail. */
 .failures td.jobs .job:not(:first-child)::before { content: ", "; }
 .note.problem { color: var(--bad-text); }

@@ -408,6 +408,10 @@ jobs:
     - name: Add the reports there are now
       run: ./reports.sh envoy-cncf-postsubmit "${RUNNER_TEMP}/site"
       working-directory: rust/ci-site
+    # Only to be looked at: it is not in what is released.
+    - name: Add an example rotation, if there is none
+      run: ./example.sh "${RUNNER_TEMP}/site"
+      working-directory: rust/ci-site
     # Each kind of page, as a browser shows it, from the reports there are now. As those change,
     # what is looked for in them may not be there any more, which fails pull requests, to be
     # looked at, but not what is pushed, so that it is still released.

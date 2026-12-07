@@ -3,6 +3,7 @@
 mod failures;
 mod fetch;
 mod month;
+mod oncall;
 mod runs;
 mod search;
 mod tests;
@@ -64,6 +65,7 @@ fn app() -> impl IntoView {
                 "Envoy CI"
             </a>
             <nav class="crumbs">{move || ui::crumbs(&route.get())}</nav>
+            {ui::oncall()}
             {move || ui::badges(in_view.get())}
             {ui::search_box(route)}
         </header>
@@ -75,6 +77,7 @@ fn app() -> impl IntoView {
                 Route::Branch { year, branch } => year::branch_year_page(year, branch),
                 Route::Test { target } => tests::test_page(target),
                 Route::Search { query } => search::search_page(query),
+                Route::Oncall => oncall::oncall_page(),
                 Route::Month { month, day, branch, runs } => month::month_page(month, day, branch, runs),
             }}}
         </main>

@@ -323,6 +323,7 @@ pub fn crumbs(route: &Route) -> AnyView {
             }
         }
         Route::Search { .. } => steps.push(("commits found".into(), None)),
+        Route::Oncall => steps.push(("on-call".into(), None)),
         Route::Test { target } => {
             let year = this_year();
             steps.push((year.to_string(), Some(Route::Year(Some(year)).href())));
@@ -392,6 +393,20 @@ pub fn badges(branch: String) -> impl IntoView {
             .collect_view()
     };
     view! { <div class="badges">{shown}</div> }
+}
+
+/// Who is on-call today, linked to the rotation, if there is one.
+pub fn oncall() -> impl IntoView {
+    let shown = move || {
+        let rotation = fetch::rotation().loaded()?.clone();
+        let who = rotation.oncall(&today()[..10])?.to_string();
+        Some(view! {
+            <a class="badge rate-none" href=Route::Oncall.href() title="Who is on-call, and who will be">
+                {format!("on-call {who}")}
+            </a>
+        })
+    };
+    view! { <div class="badges oncall">{shown}</div> }
 }
 
 /// Links which leave the site, to GitHub and to what is kept in the bucket, open in a tab of their
