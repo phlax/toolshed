@@ -12,7 +12,7 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
-/// A magnifying glass, for the search box.
+/// A magnifying glass, for the search.
 const LENS: &str = r#"<svg viewBox="0 0 16 16" width="14" height="14"><circle cx="6.5" cy="6.5" r="4.75" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 10l4.5 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>"#;
 
 pub use crate::view::Shade;
@@ -298,28 +298,91 @@ pub fn crumbs(route: &Route) -> AnyView {
         .into_any()
 }
 
-/// Where commits are searched for, from any page.
-pub fn search_box(route: RwSignal<Route>) -> impl IntoView {
+/// The search of the top bar: a button, and the form the button drops down below the bar.
+pub struct Search {
+    pub button: AnyView,
+    pub form: AnyView,
+}
+
+/// Where commits are searched for, from any page. The button shows the form over the page,
+/// just below the bar, and hides it. Searching, Escape, and clicking or tabbing out of the
+/// form also hide it.
+pub fn search(route: RwSignal<Route>) -> Search {
     let input: NodeRef<leptos::html::Input> = NodeRef::new();
-    view! {
-        <form class="search" role="search" on:submit=move |ev| {
-            ev.prevent_default();
-            let query = input.get().map(|i| i.value()).unwrap_or_default();
-            let href = Route::Search { query: query.trim().to_string() }.href();
-            let _ = window().location().set_hash(&href);
-        }>
-            <span class="lens" aria-hidden="true" inner_html=LENS></span>
-            <input
-                type="search"
-                node_ref=input
-                aria-label="Find a commit"
-                placeholder="Find a commit: sha, title, failing job or test"
-                prop:value=move || match route.get() {
-                    Route::Search { query } => query,
-                    _ => String::new(),
+    let button: NodeRef<leptos::html::Button> = NodeRef::new();
+    let open = RwSignal::new(false);
+    // Going to another page hides the form.
+    Effect::new(move |_| {
+        route.track();
+        open.set(false);
+    });
+    let toggle = move |_| {
+        let now = !open.get_untracked();
+        open.set(now);
+        if now {
+            // The form is shown after this, so the box can only be typed in then.
+            request_animation_frame(move || {
+                if let Some(input) = input.get_untracked() {
+                    let _ = input.focus();
+                    input.select();
                 }
-            />
-        </form>
+            });
+        }
+    };
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let query = input.get_untracked().map(|i| i.value()).unwrap_or_default();
+        let href = Route::Search { query: query.trim().to_string() }.href();
+        let _ = window().location().set_hash(&href);
+        // The search may be the one already shown, which changes no page.
+        open.set(false);
+    };
+    // The form is hidden when the focus leaves it for anything but the button, which hides
+    // it itself.
+    let left = move |ev: leptos::ev::FocusEvent| {
+        let to = ev.related_target().and_then(|to| to.dyn_into::<web_sys::Node>().ok());
+        let form = ev.current_target().and_then(|form| form.dyn_into::<web_sys::Node>().ok());
+        let inside = form.is_some_and(|form| form.contains(to.as_ref()));
+        let on_button = to.is_some() && to.as_ref() == button.get_untracked().as_deref().map(AsRef::as_ref);
+        if !inside && !on_button {
+            open.set(false);
+        }
+    };
+    let escape = move |ev: leptos::ev::KeyboardEvent| {
+        if ev.key() == "Escape" {
+            open.set(false);
+            if let Some(button) = button.get_untracked() {
+                let _ = button.focus();
+            }
+        }
+    };
+    Search {
+        button: view! {
+            <button class="find" type="button" node_ref=button title="Find a commit" aria-label="Find a commit" aria-controls="search"
+                aria-expanded=move || open.get().to_string()
+                // Pressing the button must not take the focus from the form, which would hide
+                // it before the click shows it again.
+                on:mousedown=|ev| ev.prevent_default()
+                on:click=toggle inner_html=LENS></button>
+        }
+        .into_any(),
+        form: view! {
+            <form id="search" class="search" role="search" hidden=move || !open.get() on:submit=submit on:focusout=left>
+                <span class="lens" aria-hidden="true" inner_html=LENS></span>
+                <input
+                    type="search"
+                    node_ref=input
+                    aria-label="Find a commit"
+                    placeholder="Find a commit: sha, title, failing job or test"
+                    on:keydown=escape
+                    prop:value=move || match route.get() {
+                        Route::Search { query } => query,
+                        _ => String::new(),
+                    }
+                />
+            </form>
+        }
+        .into_any(),
     }
 }
 
