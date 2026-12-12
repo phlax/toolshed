@@ -10,6 +10,9 @@
 //! - `every`: how often it is, in seconds, as the page says.
 //! - `site`: the release of the site, so that a page can say that there is a newer one.
 //! - `files`: a hash of each file under the data, by its path there, as any which change it.
+//!   Any hash will do for that. If it is the file's MD5 in base64, which is what a bucket
+//!   gives, the page can also tell that a file it already has is the one listed, from the
+//!   file's `ETag`, and does not fetch it again when it first reads the manifest.
 //!   All of those the page reads of a kind, if any of it: one which is not there is then taken
 //!   to be gone. Naming none of a kind says nothing of which there are of it.
 //!
@@ -204,6 +207,16 @@ impl Manifest {
         serde_json::from_str(text).ok()
     }
 
+    /// Whether the copy of a file that came with `etag` is the one the manifest lists. The
+    /// manifest gives a file's MD5 in base64, and a bucket gives the same MD5 in hex as the
+    /// file's `ETag`. A weak or quoted `ETag` is read without its marks. Anything else, such
+    /// as the `ETag` of a file the bucket stores in parts, does not match.
+    pub fn lists(&self, path: &str, etag: &str) -> bool {
+        let etag = etag.trim().trim_start_matches("W/").trim_matches('"');
+        let Some(hash) = self.files.get(path).filter(|hash| !hash.is_empty() && !etag.is_empty()) else { return false };
+        hash == etag || hex_of(hash).is_some_and(|hex| hex.eq_ignore_ascii_case(etag))
+    }
+
     /// The files which are new since the manifest before, as they were not listed in it.
     pub fn listed_since<'a>(&'a self, before: &Manifest) -> Vec<&'a str> {
         self.files.keys().filter(|path| !before.files.contains_key(*path)).map(String::as_str).collect()
@@ -220,6 +233,28 @@ impl Manifest {
         changed.extend(before.files.keys().filter(|path| !self.files.contains_key(*path)).map(String::as_str));
         changed
     }
+}
+
+/// Base64 as hex, if it is base64.
+fn hex_of(base64: &str) -> Option<String> {
+    let (mut bits, mut have, mut hex) = (0u32, 0, String::new());
+    for digit in base64.trim_end_matches('=').bytes() {
+        let value = match digit {
+            b'A'..=b'Z' => digit - b'A',
+            b'a'..=b'z' => digit - b'a' + 26,
+            b'0'..=b'9' => digit - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        bits = (bits << 6) | u32::from(value);
+        have += 6;
+        if have >= 8 {
+            have -= 8;
+            hex.push_str(&format!("{:02x}", (bits >> have) & 0xff));
+        }
+    }
+    Some(hex)
 }
 
 #[cfg(test)]
@@ -246,6 +281,21 @@ mod cadence {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_manifest_knows_the_copy_it_lists_by_its_etag() {
+        let manifest = Manifest { files: [("stats/month/2026-12.json".to_string(), "ZfdgrttGiFZ6Ew5UipdMFQ==".to_string()), ("plain".to_string(), "abc".to_string())].into(), ..Manifest::default() };
+        let month = "stats/month/2026-12.json";
+        assert!(manifest.lists(month, "\"65f760aedb4688567a130e548a974c15\""));
+        assert!(manifest.lists(month, "W/\"65F760AEDB4688567A130E548A974C15\""));
+        assert!(manifest.lists(month, "ZfdgrttGiFZ6Ew5UipdMFQ=="));
+        assert!(manifest.lists("plain", "\"abc\""));
+        // Another copy, no ETag, a file it does not list, and an ETag that is not a hash.
+        assert!(!manifest.lists(month, "\"05f760aedb4688567a130e548a974c15\""));
+        assert!(!manifest.lists(month, ""));
+        assert!(!manifest.lists("stats/month/2026-11.json", "\"65f760aedb4688567a130e548a974c15\""));
+        assert!(!manifest.lists(month, "\"65f760aedb4688567a130e548a974c15-2\""));
+    }
 
     fn manifest(files: &[(&str, &str)]) -> Manifest {
         Manifest {

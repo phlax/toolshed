@@ -42,6 +42,13 @@ pub trait Source {
     /// Something of a kind which is from it.
     fn get(&self, what: &What) -> Getting;
 
+    /// Whether what `get` last gave of something is what the source has now, if the source
+    /// can tell. What is current is not fetched again when the source says it may have
+    /// changed.
+    fn current(&self, _what: &What) -> bool {
+        false
+    }
+
     /// What there is of a kind, as what each is of, if that can be found. Of more than there
     /// is, if it cannot tell: which of them are of the kind is for what reads it to say.
     fn list(&self, kind: &str) -> Finding;

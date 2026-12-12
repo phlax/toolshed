@@ -516,8 +516,8 @@ fn changed(source: &str, changes: Vec<(What, bool)>) {
 
 /// Notes, as a source first says what there is, that all the page has from it may have changed,
 /// as it may have been fetched before then, whether or not it is there, so that it is fetched
-/// again, which, of what has not changed, costs little. And which there are of each kind of
-/// which that is kept, as it says.
+/// again, unless the source can tell that it is current (`refresh`). And which there are of
+/// each kind of which that is kept, as it says.
 fn reconcile(source: &str, there: Vec<What>) {
     let from: Vec<Rc<dyn Held>> = held().into_iter().filter(|held| held.source().id() == source).collect();
     for held in &from {
@@ -552,7 +552,14 @@ fn refresh(stores: Stores) {
         STALE.with(|stale| stale.borrow().iter().filter(|(_, this)| !this.fetching).map(|(w, _)| w.clone()).collect());
     let held = held();
     for what in whats {
-        let reload = match held.iter().find(|held| held.kind().0 == what.kind) {
+        let of = held.iter().find(|held| held.kind().0 == what.kind);
+        // What the page has may already be what the source has now. That is so for most of
+        // it when the source first says what there is. It is not fetched again then.
+        if of.is_some_and(|held| held.source().current(&what)) {
+            STALE.with_borrow_mut(|stale| stale.remove(&what));
+            continue;
+        }
+        let reload = match of {
             Some(held) => held.reload(stores.unrefreshed, what.key.clone()),
             None => Reload::NotHeld,
         };
