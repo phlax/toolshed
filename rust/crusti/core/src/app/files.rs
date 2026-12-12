@@ -8,7 +8,7 @@ use crate::config::{Config, Where};
 use crate::model::{self, Kind, Manifest, What};
 use crate::route;
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::JsValue;
@@ -174,8 +174,49 @@ async fn get(url: String) -> Got {
     get_from(url).await.0
 }
 
-/// Fetches a file. Also returns whether the response is one the page preloaded.
-async fn get_from(url: String) -> (Got, bool) {
+/// What the last fetch of a file gave.
+enum Had {
+    /// The file, which came with this `ETag`.
+    Tagged(String),
+    /// No file.
+    Missing,
+}
+
+thread_local! {
+    /// What the last fetch of each file of a kind gave, by its path under the data. A file
+    /// that failed, could not be read, or came with no `ETag` has no entry.
+    static HAD: RefCell<HashMap<String, Had>> = RefCell::new(HashMap::new());
+}
+
+/// Whether what the page had of a file is what the manifest lists for it.
+fn listed(manifest: &Manifest, path: &str, kind: &str, had: &Had) -> bool {
+    match had {
+        Had::Tagged(etag) => manifest.lists(path, etag),
+        // A manifest that names no file of a kind says nothing of that kind, so a missing
+        // file of it may be there now.
+        Had::Missing => !manifest.files.contains_key(path) && kept(|files| manifest.files.keys().any(|other| model::what_of(files, other).is_some_and(|what| what.kind == kind))),
+    }
+}
+
+/// Fetches a file of a kind and notes which copy it is, for `Files::current`.
+async fn get_file(path: String) -> Got {
+    let url = data(&route::encode(&path, false));
+    let (got, _, etag) = get_from(url).await;
+    let had = match (&got, etag) {
+        (Got::Text(_), Some(etag)) => Some(Had::Tagged(etag)),
+        (Got::Missing, _) => Some(Had::Missing),
+        _ => None,
+    };
+    HAD.with_borrow_mut(|all| match had {
+        Some(had) => all.insert(path, had),
+        None => all.remove(&path),
+    });
+    got
+}
+
+/// Fetches a file. Also returns whether the response is one the page preloaded, and the
+/// `ETag` it came with, if it is a file and the page may read that.
+async fn get_from(url: String) -> (Got, bool, Option<String>) {
     // Use the response the page fetched while loading, if there is one. Otherwise fetch.
     let had = match preloaded(Some("data"), &url) {
         Some(fetching) => wasm_bindgen_futures::JsFuture::from(fetching).await.ok().and_then(|response| response.dyn_into::<web_sys::Response>().ok()),
@@ -186,6 +227,7 @@ async fn get_from(url: String) -> (Got, bool) {
         Some(response) => Ok(gloo_net::http::Response::from(response)),
         None => request(&url).send().await,
     };
+    let etag = response.as_ref().ok().filter(|response| response.ok()).and_then(|response| response.headers().get("etag"));
     let got = match response {
         Err(_) => Got::Failed,
         // The bucket says that there is none either way, as it is not listed to everyone.
@@ -194,7 +236,7 @@ async fn get_from(url: String) -> (Got, bool) {
         // There, but what it is could not be had, as when it is cut short.
         Ok(response) => response.text().await.map_or(Got::Unreadable, Got::Text),
     };
-    (got, preloaded)
+    (got, preloaded, etag)
 }
 
 /// The URL of something under the data, by its path there.
@@ -248,7 +290,7 @@ pub async fn configure() -> Option<Vec<String>> {
 
 /// What there is under the data, as whatever updates it says that it is now.
 pub async fn manifest() -> Got {
-    let (manifest, preloaded) = get_from(data(MANIFEST)).await;
+    let (manifest, preloaded, _) = get_from(data(MANIFEST)).await;
     if !preloaded {
         forget_preloaded();
     }
@@ -310,13 +352,21 @@ impl Source for Files {
     }
 
     fn get(&self, what: &What) -> Getting {
-        let url = kept(|files| model::path_of(files, what)).map(|path| data(&route::encode(&path, false)));
+        let path = kept(|files| model::path_of(files, what));
         Box::pin(async move {
-            match url {
-                Some(url) => get(url).await,
+            match path {
+                Some(path) => get_file(path).await,
                 None => Got::Missing,
             }
         })
+    }
+
+    /// By the manifest as it was last read: the file came with the `ETag` of the copy the
+    /// manifest lists, or it was missing and the manifest lists other files of its kind but
+    /// not it.
+    fn current(&self, what: &What) -> bool {
+        let Some(path) = kept(|files| model::path_of(files, what)) else { return false };
+        HAD.with_borrow(|all| all.get(&path).is_some_and(|had| live::last(|manifest| listed(manifest, &path, &what.kind, had)) == Some(true)))
     }
 
     /// From the bucket's listing, where there is a bucket, or else from the directory's, as a

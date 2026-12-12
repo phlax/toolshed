@@ -80,6 +80,11 @@ impl Drop for Looking {
     }
 }
 
+/// Reads the manifest as it was last looked at, if it has been.
+pub(super) fn last<T>(read: impl FnOnce(&Manifest) -> T) -> Option<T> {
+    LAST.with_borrow(|last| last.as_ref().map(read))
+}
+
 async fn look(tell: Tell) {
     let Some(_looking) = Looking::start() else { return };
     tell(Told::Looking);

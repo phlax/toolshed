@@ -133,6 +133,10 @@ a browser may let a page that is not shown look less often. It looks at once whe
 again, and what was drawn changed while it was not, and has not been drawn again since, flashes
 then. `site` is the release of the site, so a page can say there is a newer one. `files` is a
 hash of each file under the data, by its path; the page fetches again only those which changed.
+Any hash will do for that. If it is the file's MD5 in base64, as a bucket gives it, the page also
+knows that a file it fetched before the manifest is the one listed, by the file's `ETag`, and
+does not fetch it a second time. The page must be able to read the `ETag`: the data is on the
+site's own origin, or its server sends `Access-Control-Expose-Headers: ETag`.
 Without a manifest, a page does not look again.
 
 Whatever updates the data writes the manifest; crusti does not.
