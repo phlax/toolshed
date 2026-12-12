@@ -135,7 +135,6 @@ thead th { color: var(--muted); font-weight: 500; font-size: 0.9em; text-align: 
 .filters { margin: 0 0 0.6em; }
 .filters select { font: inherit; padding: 0.15em 0.3em; }
 .hidden { visibility: hidden; }
-.allowed td { color: var(--muted); }
 .tag {
   margin-left: 0.6em;
   padding: 0 0.5em;
@@ -187,8 +186,8 @@ svg .bar.over { fill: var(--bad-over); }
 .commits td:nth-child(-n+2) { white-space: nowrap; }
 /* The table is as wide as the page, and the titles have what is left of it, cut short. */
 .commits { width: 100%; }
-.commits .title { width: 100%; max-width: 0; min-width: 8em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dots { white-space: nowrap; line-height: 0; }
+.commits td.title { width: 100%; max-width: 0; min-width: 8em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+td.dots { white-space: nowrap; line-height: 0; }
 .run { display: inline-block; width: 10px; height: 10px; margin-right: 2px; border-radius: 2px; }
 .run.ok { background: var(--ok); }
 .run.bad { background: var(--bad-over); }
@@ -196,8 +195,8 @@ svg .bar.over { fill: var(--bad-over); }
 .run.pending, .run.other { background: var(--muted); }
 .run.none { background: transparent; box-shadow: inset 0 0 0 1px var(--line); }
 a.run:hover { outline: 2px solid var(--text); }
-.not-green { color: var(--muted); font-size: 0.9em; }
-.artifact { margin-right: 0.6em; white-space: nowrap; }
+td.not-green { font-size: 0.9em; }
+.artifacts a { margin-right: 0.6em; white-space: nowrap; }
 
 td.tests { font-size: 0.9em; }
 td.tests summary { cursor: pointer; }
@@ -225,7 +224,6 @@ h1.target code { font-size: 0.8em; overflow-wrap: anywhere; }
 .occurrences td:nth-child(-n+2) { white-space: nowrap; }
 .spark.wide svg { height: 60px; }
 .not-green div { min-width: 14em; }
-.not-green .jobs { margin-left: 0.5em; color: var(--text); }
 
 /* The crumbs take the room there is, so the badges, if a branch has them, and the search are at the right. */
 .crumbs { display: flex; gap: 0.5em; align-items: center; color: var(--muted); margin-right: auto; }
@@ -265,8 +263,7 @@ header .badges { display: flex; gap: 0.4em; font-size: 0.85em; }
   padding: 0.2em 0.7em; border-radius: 1em; border: 1px solid var(--text);
   background: var(--page); color: var(--text); font: inherit; cursor: pointer;
 }
-.found .green { color: var(--ok-text); font-weight: 600; }
-.found .not-green-list { color: var(--bad-text); }
+.found .said.clear { font-weight: 600; }
 .title-bar { border-bottom: 1px solid var(--line); padding-bottom: 0.3em; }
 .title-bar + .tabs, .title-bar ~ .tabs { justify-content: center; margin: 1em 0; }
 
@@ -279,7 +276,7 @@ th.passed { color: var(--ok-text); }
 th.failed { color: var(--bad-text); }
 th.cancelled { color: var(--cancelled-text); }
 th.passed, th.failed, th.cancelled { cursor: help; }
-.found .why { color: var(--bad-text); font-size: 0.9em; }
+.found td.why { color: var(--bad-text); font-size: 0.9em; }
 .found td:first-child, .found td:nth-child(2) { white-space: nowrap; }
 .commits td.not-green { min-width: 16em; }
 .commits td.tests { min-width: 13em; }
@@ -289,7 +286,6 @@ a.branch { white-space: nowrap; }
 a .icon, .action .icon { margin-right: 0.3em; vertical-align: -0.1em; }
 a.sha { white-space: nowrap; }
 .found .why div { white-space: nowrap; }
-.found .why .where { color: var(--muted); }
 .found .why a { color: var(--bad-text); }
 
 /* Every table is as wide as where it is, so that it does not change width as what is in it does. */
@@ -360,7 +356,6 @@ header .theme {
 header .theme:hover { border-color: var(--text); }
 
 /* The jobs of a failed run, and whether each is allowed to fail. */
-.failures td.jobs .job:not(:first-child)::before { content: ", "; }
 .note.problem { color: var(--bad-text); }
 /* A count or rate, as deep a colour of how it went as it is of the most in its column. */
 td.shaded { --shade: var(--bad); background: color-mix(in srgb, var(--shade) calc(var(--depth, 0) * 55%), transparent); }

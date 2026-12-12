@@ -16,12 +16,11 @@
 
 use super::render;
 use super::store;
-use crate::model::Commit;
 use crate::slot;
 use crate::view::View;
 use leptos::prelude::*;
 use serde_json::Value;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -60,9 +59,39 @@ thread_local! {
     static LOADED: RefCell<Vec<Loaded>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Takes a message of the core's own.
+type Handler = Rc<dyn Fn(&Value)>;
+
+thread_local! {
+    /// The handler of each message, with the number it was given when it was set.
+    static HANDLERS: RefCell<HashMap<&'static str, (u32, Handler)>> = RefCell::new(HashMap::new());
+    static HANDLED: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Handles a message of the core's own, named `crusti/…`. A page calls this as it is drawn,
+/// and the latest handler for a name replaces the one before. A view's action with that name
+/// then reaches the page, which changes what it keeps, and whatever reads that is drawn again.
+/// The handler is dropped when the page is left, unless a newer one has replaced it.
+pub fn handle(name: &'static str, handler: impl Fn(&Value) + 'static) {
+    let set = HANDLED.replace(HANDLED.get() + 1);
+    HANDLERS.with_borrow_mut(|handlers| handlers.insert(name, (set, Rc::new(handler))));
+    on_cleanup(move || {
+        HANDLERS.with_borrow_mut(|handlers| {
+            if handlers.get(name).is_some_and(|(was, _)| *was == set) {
+                handlers.remove(name);
+            }
+        });
+    });
+}
+
 /// Sends a message to the plugin its name starts with. Nothing happens if there is no such
 /// plugin, or it takes no messages.
 pub fn send(name: &str, args: &Value) {
+    // A message named for the core goes to whichever page handles it.
+    let handler = HANDLERS.with_borrow(|handlers| handlers.get(name).map(|(_, handler)| handler.clone()));
+    if let Some(handler) = handler {
+        return handler(args);
+    }
     if let Some((plugin, _)) = name.split_once('/') {
         send_to(plugin, name, args);
     }
@@ -127,12 +156,6 @@ fn described(slot: impl Fn() -> View + Send + Sync + 'static) -> impl IntoView {
     let all = Memo::new(move |_| slot());
     let any = Memo::new(move |_| all.with(|all| !all.is_empty()));
     move || any.get().then(|| view! { <section>{render::each(all)}</section> })
-}
-
-/// What a column has of a commit, which is asked again when what the plugin read changes.
-pub fn cell(column: Column, commits: &Commits, commit: &Commit) -> impl IntoView + use<> {
-    let (commits, commit) = (commits.clone(), commit.clone());
-    render::live(move || viewed(column.plugin, slot::CELL, &serde_json::json!({ "commits": commits, "commit": commit })))
 }
 
 /// What every plugin has for a slot, each in a section of its own. `request` is what each is

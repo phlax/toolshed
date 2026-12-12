@@ -1,137 +1,109 @@
 //! A year: all the branches by month, and each branch by week.
 
-use super::fetch::{self, has_report};
-use super::flash::{self, flash};
+use super::fetch::{self, has_report, has_year};
+use super::flash;
 use super::plugin;
-use super::ui::{self, svg};
-use super::today;
+use super::render;
+use super::ui;
+use super::{this_year, today};
 use crate::chart::{self, Point};
-use crate::model::{self, Trends, month_name, percent, rate_class, rate_text};
+use crate::model::{self, Tally, Trends, month_name, percent, rate_text};
 use crate::route::{self, Route, month_href, runs_href};
+use crate::view::{Cell, Grid, GridCell, GridRow, Head, Node, Rate, Shade, Tab, Table, TableLook, Tone, View};
 use leptos::prelude::*;
 
 /// The reports of the months of a year, and the branches over them, once they are fetched.
-fn year_of(year: i32, keys: &[String]) -> Result<(fetch::Reports, Vec<model::YearRow>), AnyView> {
-    let reports = fetch::reports(keys).ok_or_else(|| ui::fetching(format!("the reports of {year}")))?;
+fn year_of(keys: &[String]) -> Option<(fetch::Reports, Vec<model::YearRow>)> {
+    let reports = fetch::reports(keys)?;
     let rows = model::year_rows(&reports.months.iter().map(|(_, r)| r.as_deref()).collect::<Vec<_>>());
-    Ok((reports, rows))
+    Some((reports, rows))
+}
+
+fn fetching(year: i32) -> View {
+    vec![Node::Fetching(format!("the reports of {year}"))]
+}
+
+/// The steps to the year before and the year after, around the year.
+fn steps(year: i32, href: impl Fn(i32) -> String) -> Node {
+    let before = has_year(year - 1).then(|| (href(year - 1), (year - 1).to_string()));
+    let after = (year < this_year() && has_year(year + 1)).then(|| (href(year + 1), (year + 1).to_string()));
+    Node::Steps { title: year.to_string(), before, after }
+}
+
+fn cell(tally: Option<Tally>, href: String) -> GridCell {
+    match tally {
+        Some(tally) => GridCell { text: rate_text(tally.rate()), title: tally.title(), href: Some(href), rate: Rate::of(tally.rate()) },
+        None => GridCell { text: "–".into(), ..GridCell::default() },
+    }
 }
 
 /// All the branches over a year: how each went by month, and all of them by week.
 pub fn year_page(year: i32) -> AnyView {
     let keys = model::months_of(year, &today());
-    let table = move || {
-        let (reports, rows) = match year_of(year, &keys) {
-            Ok(found) => found,
-            Err(fetching) => return fetching,
+    render::live(move || {
+        let mut page = vec![steps(year, |year| Route::Year(Some(year)).href())];
+        let Some((reports, rows)) = year_of(&keys) else {
+            page.extend(fetching(year));
+            return page;
         };
-        // A branch new to the year flashes as a whole, as its cells were not drawn before, and noted
-        // even when there are none, so the first to come flashes.
-        let new = flash::rows(&flash::on_page("branches"), rows.iter().map(|row| (row.branch.as_str(), 0)));
+        let problems = (!reports.problems.is_empty()).then(|| ui::problems_note("reports", &reports.problems));
         if rows.is_empty() {
-            return view! {
-                {ui::problems("reports", &reports.problems)}
-                <p class="note">"There are no reports of " {year} "."</p>
-            }
-            .into_any();
+            // The branches are noted even when there are none, so the first to come flashes.
+            page.extend(problems);
+            flash::rows(&flash::on_page("branches"), std::iter::empty::<(&str, u64)>());
+            page.push(Node::note(format!("There are no reports of {year}.")));
+            return page;
         }
         let weeks = model::weeks(year, &today(), |month| reports.get(month), None);
-        let head = keys
-            .iter()
-            .map(|key| match has_report(key) {
-                true => view! { <th><a href=month_href(key, None, "")>{month_name(key)}</a></th> }.into_any(),
-                false => view! { <th>{month_name(key)}</th> }.into_any(),
-            })
-            .collect_view();
-        let body = rows
-            .iter()
-            .map(|row| {
-                // A new row flashes in each of its cells, as each has a background of its own.
-                let is_new = new.contains(&row.branch);
-                let cells = row
-                    .months
-                    .iter()
-                    .zip(keys.iter())
-                    .map(|(tally, key)| match tally {
-                        Some(tally) => {
-                            let rate = rate_text(tally.rate());
-                            let changed = flash::value(&flash::on_page(&format!("{} {key}", row.branch)), &rate) || is_new;
-                            view! {
-                                <td class=format!("cell {}", rate_class(tally.rate())) use:flash=changed>
-                                    <a href=month_href(key, None, &row.branch) title=tally.title()>{rate}</a>
-                                </td>
-                            }
-                            .into_any()
-                        }
-                        // Noted too, so a branch's first result in a month flashes.
-                        None => {
-                            let changed = flash::value(&flash::on_page(&format!("{} {key}", row.branch)), "–") || is_new;
-                            view! { <td class="cell rate-none" use:flash=changed>"–"</td> }.into_any()
-                        }
-                    })
-                    .collect_view();
-                let total = rate_text(row.total.rate());
-                let changed = flash::value(&flash::on_page(&format!("{} {year}", row.branch)), &total) || is_new;
-                view! {
-                    <tr use:flash=is_new>
-                        <th class="branch">
-                            <a href=Route::Branch { year, branch: row.branch.clone() }.href()>{row.branch.clone()}</a>
-                        </th>
-                        {cells}
-                        <td class=format!("cell total {}", rate_class(row.total.rate())) title=row.total.title() use:flash=changed>
-                            {total}
-                        </td>
-                    </tr>
-                }
-            })
-            .collect_view();
-        view! {
-            {ui::year_tabs(year, &rows, None)}
-            {ui::problems("reports", &reports.problems)}
-            {ui::by_week(&weeks, "")}
-            <h2>"By branch and month"</h2>
-            <p class="note">
-                "How many of the commits that CI ran on fully passed, by branch and month. "
-                "A branch links to how it went over the year, and a month to the branch in it."
-            </p>
-            <table class="year">
-                <thead><tr><th></th>{head}<th>{year}</th></tr></thead>
-                <tbody>{body}</tbody>
-            </table>
-        }
-        .into_any()
-    };
-    view! {
-        {ui::year_steps(year, |year| Route::Year(Some(year)).href())}
-        {table}
-    }
+        let grid = Grid {
+            head: keys.iter().map(|key| (month_name(key).to_string(), has_report(key).then(|| month_href(key, None, "")))).collect(),
+            total: year.to_string(),
+            rows: rows
+                .iter()
+                .map(|row| GridRow {
+                    name: row.branch.clone(),
+                    href: Some(Route::Branch { year, branch: row.branch.clone() }.href()),
+                    cells: row.months.iter().zip(&keys).map(|(tally, key)| cell(*tally, month_href(key, None, &row.branch))).collect(),
+                    total: GridCell { text: rate_text(row.total.rate()), title: row.total.title(), href: None, rate: Rate::of(row.total.rate()) },
+                })
+                .collect(),
+            flash: Some("branches".into()),
+            ..Grid::default()
+        };
+        page.push(ui::year_tabs(year, &rows, None));
+        page.extend(problems);
+        page.extend(ui::by_week(&weeks, ""));
+        page.push(Node::Heading { text: "By branch and month".into(), tone: Tone::Plain });
+        page.push(Node::note("How many of the commits that CI ran on fully passed, by branch and month. A branch links to how it went over the year, and a month to the branch in it."));
+        page.push(Node::Grid(grid));
+        page
+    })
     .into_any()
 }
 
 /// A branch over a year: how it went by week, and its workflows and the jobs which failed most.
 pub fn branch_year_page(year: i32, branch: String) -> AnyView {
     let keys = model::months_of(year, &today());
-    let page_branch = branch.clone();
+    let (months, of) = (keys.clone(), branch.clone());
     let body = move || {
-        let branch = page_branch.clone();
-        let (reports, rows) = match year_of(year, &keys) {
-            Ok(found) => found,
-            Err(fetching) => return fetching,
+        let mut page = vec![steps(year, |year| Route::Branch { year, branch: branch.clone() }.href())];
+        let Some((reports, rows)) = year_of(&keys) else {
+            page.extend(fetching(year));
+            return page;
         };
-        let tabs = ui::year_tabs(year, &rows, Some(&branch));
+        page.push(ui::year_tabs(year, &rows, Some(&branch)));
+        if !reports.problems.is_empty() {
+            page.push(ui::problems_note("reports", &reports.problems));
+        }
         let Some(row) = rows.iter().find(|row| row.branch == branch) else {
             ui::no_headline();
-            return view! {
-                {tabs}
-                {ui::problems("reports", &reports.problems)}
-                <p class="note">"CI did not run on " {branch.clone()} " in " {year} "."</p>
-            }
-            .into_any();
+            page.push(Node::note(format!("CI did not run on {branch} in {year}.")));
+            return page;
         };
         let weeks = model::weeks(year, &today(), |month| reports.get(month), Some(&branch));
         let trends = Trends::of(&weeks, 20);
 
-        // Each week of a workflow, and of a job, linked to the month it starts in, filtered.
+        // Each week of a workflow, and of a job, links to the month it starts in, filtered.
         let week_link = |week: &model::Week, href: fn(&str, Option<&str>, &str) -> String, pairs: &[(&str, String)]| {
             has_report(week.month()).then(|| route::with_query(&href(week.month(), None, &branch), pairs))
         };
@@ -160,12 +132,7 @@ pub fn branch_year_page(year: i32, branch: String) -> AnyView {
                     .iter()
                     .map(|week| Point {
                         value: week.job_rate(workflow, job),
-                        tip: format!(
-                            "Week of {}: failed in {} of {} runs",
-                            week.start,
-                            week.failed(workflow, job),
-                            week.runs(workflow).runs
-                        ),
+                        tip: format!("Week of {}: failed in {} of {} runs", week.start, week.failed(workflow, job), week.runs(workflow).runs),
                         href: week_link(week, month_href, &[("workflow", workflow.clone()), ("job", job.clone())]),
                     })
                     .collect()
@@ -173,98 +140,67 @@ pub fn branch_year_page(year: i32, branch: String) -> AnyView {
             .collect();
         let workflow_max = chart::scale(workflow_series.iter().flatten());
         let job_max = chart::scale(job_series.iter().flatten());
+        let failed = |rate: Option<f64>, most: f64| Cell::Count { text: percent(rate), shade: Some(Shade::Failed), value: rate.unwrap_or_default(), most };
+        let bars = |name: String, points: Vec<Point>, most: f64| Cell::Of(vec![Node::Bars { name, points, most }]);
+        let head = |text: &str, name: &str| Head { text: text.into(), number: !name.is_empty(), name: name.into(), ..Head::default() };
 
         let workflow_most = trends.workflows.iter().filter_map(|(_, runs)| runs.rate()).fold(0.0, f64::max);
-        let workflow_rows = trends
-            .workflows
-            .iter()
-            .zip(workflow_series)
-            .map(|((name, runs), series)| {
-                // Those which never failed are there, but quieter.
-                view! {
-                    <tr class=(runs.bad == 0).then_some("quiet")>
-                        <th>{name.clone()}</th>
-                        {ui::shaded(ui::Shade::Failed, percent(runs.rate()), runs.rate().unwrap_or_default(), workflow_most)}
-                        <td class="count muted">{format!("{}/{}", runs.bad, runs.runs)}</td>
-                        <td>{svg("spark", chart::bars(&format!("{name}, by week"), &series, workflow_max))}</td>
-                    </tr>
-                }
-            })
-            .collect_view();
-        let job_rates: Vec<Option<f64>> =
-            trends.jobs.iter().map(|(workflow, _, count)| model::job_rate(*count, trends.runs(workflow).runs)).collect();
+        let workflows = Table {
+            look: TableLook::Trends,
+            head: vec![head("", ""), head("Failed", "count"), head("Runs", "count"), head("By week", "")],
+            rows: trends
+                .workflows
+                .iter()
+                .zip(workflow_series)
+                .map(|((name, runs), series)| vec![Cell::Name(name.clone()), failed(runs.rate(), workflow_most), Cell::Muted(format!("{}/{}", runs.bad, runs.runs)), bars(format!("{name}, by week"), series, workflow_max)])
+                .collect(),
+            // Those which never failed are there, but quieter.
+            faded: trends.workflows.iter().enumerate().filter(|(_, (_, runs))| runs.bad == 0).map(|(at, _)| at).collect(),
+            ..Table::default()
+        };
+        let job_rates: Vec<Option<f64>> = trends.jobs.iter().map(|(workflow, _, count)| model::job_rate(*count, trends.runs(workflow).runs)).collect();
         let job_most = job_rates.iter().flatten().copied().fold(0.0, f64::max);
-        let job_rows = trends
-            .jobs
-            .iter()
-            .zip(job_series)
-            .zip(job_rates)
-            .map(|(((workflow, job, count), series), rate)| {
-                view! {
-                    <tr>
-                        <th>{job.clone()}</th>
-                        <td class="muted">{workflow.clone()}</td>
-                        {ui::shaded(ui::Shade::Failed, percent(rate), rate.unwrap_or_default(), job_most)}
-                        <td class="count muted">{*count}</td>
-                        <td>{svg("spark", chart::bars(&format!("{workflow} {job}, by week"), &series, job_max))}</td>
-                    </tr>
-                }
-            })
-            .collect_view();
-        view! {
-            {tabs}
-            {ui::problems("reports", &reports.problems)}
-            {ui::headline(row.total, false)}
-            <div class="days">{month_strip(&keys, row)}</div>
-            {ui::by_week(&weeks, &branch)}
-            <h2>"Workflows"</h2>
-            <p class="note">
-                "How many runs of each workflow failed or were cancelled, over the year and by week. "
-                {format!("The bars share a scale, up to {}, and darker ones are higher.", percent(Some(workflow_max)))}
-            </p>
-            <table class="list trends">
-                <thead><tr><th></th><th class="num">"Failed"</th><th class="num">"Runs"</th><th>"By week"</th></tr></thead>
-                <tbody>{workflow_rows}</tbody>
-            </table>
-            <h2 class="failed">"Failed jobs"</h2>
-            <p class="note">
-                "How many runs of its workflow each job failed in, as the reports have the runs of "
-                "workflows and not of jobs. "
-                {format!("The bars share a scale, up to {}, and darker ones are higher.", percent(Some(job_max)))}
-            </p>
-            <table class="list trends">
-                <thead><tr><th></th><th></th><th class="num">"Failed"</th><th class="num">"Times"</th><th>"By week"</th></tr></thead>
-                <tbody>{job_rows}</tbody>
-            </table>
-            {plugin::year(&keys, year, &branch)}
-        }
-        .into_any()
+        let jobs = Table {
+            look: TableLook::Trends,
+            head: vec![head("", ""), head("", ""), head("Failed", "count"), head("Times", "count"), head("By week", "")],
+            rows: trends
+                .jobs
+                .iter()
+                .zip(job_series)
+                .zip(job_rates)
+                .map(|(((workflow, job, count), series), rate)| vec![Cell::Name(job.clone()), Cell::Muted(workflow.clone()), failed(rate, job_most), Cell::Muted(count.to_string()), bars(format!("{workflow} {job}, by week"), series, job_max)])
+                .collect(),
+            ..Table::default()
+        };
+        let scale = |most: f64| format!("The bars share a scale, up to {}, and darker ones are higher.", percent(Some(most)));
+        page.push(ui::headline(row.total, false));
+        page.push(month_strip(&keys, row));
+        page.extend(ui::by_week(&weeks, &branch));
+        page.push(Node::Heading { text: "Workflows".into(), tone: Tone::Plain });
+        page.push(Node::note(format!("How many runs of each workflow failed or were cancelled, over the year and by week. {}", scale(workflow_max))));
+        page.push(Node::Table(workflows));
+        page.push(Node::Heading { text: "Failed jobs".into(), tone: Tone::Failed });
+        page.push(Node::note(format!("How many runs of its workflow each job failed in, as the reports have the runs of workflows and not of jobs. {}", scale(job_max))));
+        page.push(Node::Table(jobs));
+        page
     };
     view! {
-        {ui::year_steps(year, move |year| Route::Branch { year, branch: branch.clone() }.href())}
-        {body}
+        {render::live(body)}
+        // What the plugins have of the branch over the year, if CI ran on it then.
+        {move || year_of(&months).is_some_and(|(_, rows)| rows.iter().any(|row| row.branch == of)).then(|| plugin::year(&months, year, &of))}
     }
     .into_any()
 }
 
 /// The months of a branch, to go to, coloured as the days are.
-fn month_strip(keys: &[String], row: &model::YearRow) -> impl IntoView + use<> {
-    keys.iter()
-        .zip(&row.months)
-        .map(|(key, tally)| {
-            let rate = tally.and_then(|t| t.rate());
-            let title = model::Tally::describe(*tally, key);
-            // As its title says, as it shows the month, and its rate only by its colour.
-            let changed = flash::value(&flash::on_page(&format!("strip {key}")), &title);
-            match tally {
-                Some(_) => view! {
-                    <a class=format!("day month {}", rate_class(rate)) href=month_href(key, None, &row.branch) title=title use:flash=changed>
-                        {month_name(key)}
-                    </a>
-                }
-                .into_any(),
-                None => view! { <span class="day month rate-none" title=title use:flash=changed>{month_name(key)}</span> }.into_any(),
-            }
-        })
-        .collect_view()
+fn month_strip(keys: &[String], row: &model::YearRow) -> Node {
+    let months = keys.iter().zip(&row.months).map(|(key, tally)| Tab {
+        text: month_name(key).to_string(),
+        href: tally.map(|_| month_href(key, None, &row.branch)).unwrap_or_default(),
+        title: Some(Tally::describe(*tally, key)),
+        rate: Some(Rate::of(tally.and_then(|t| t.rate()))),
+        flash: Some(format!("strip {key}")),
+        ..Tab::default()
+    });
+    Node::Months(months.collect())
 }

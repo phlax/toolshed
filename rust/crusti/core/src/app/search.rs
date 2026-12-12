@@ -2,118 +2,104 @@
 
 use super::fetch::{self, report_months};
 use super::plugin;
-use super::ui;
+use super::render;
 use crate::model::{self, day_of, forge, when};
 use crate::route::{self, runs_href};
+use crate::view::{Cell, Head, Link, LinkLook, Marked, Node, State, Table, Tone, View};
 use leptos::prelude::*;
 
 /// The most commits a search lists.
 const FOUND: usize = 100;
 
-/// The commits of every month there is a report of, on any branch, that match what is searched
-/// for, newest first, each linked to it in the commits of its branch on its day.
+/// The page of commits that match what is searched for. It searches every month there is a
+/// report of, on every branch, and lists the newest first. Each commit links to its day's
+/// commits on its branch.
 pub fn search_page(query: String) -> AnyView {
     if query.trim().len() < 3 {
-        return view! {
-            <h1>"Find a commit"</h1>
-            <p class="note">
-                "Search the commits of every month there is a report of, on every branch, by the start of "
-                "their sha, by words of their title, or by a workflow, job, test or test case which failed "
-                "on them."
-            </p>
-        }
-        .into_any();
+        let about = "Search the commits of every month there is a report of, on every branch, by the start of \
+                     their sha, by words of their title, or by a workflow, job, test or test case which failed \
+                     on them.";
+        return render::view(vec![Node::Title { text: "Find a commit".into(), code: false }, Node::Note { text: about.into(), tone: Tone::Plain }]).into_any();
     }
     let keys = report_months();
     let shown = query.clone();
-    let body = move || {
-        let Some(reports) = fetch::reports(&keys) else {
-            return ui::fetching(format!("the reports of {} months", keys.len()));
-        };
-        // And by what the plugins find, as the tests which failed, once they have.
-        let more = plugin::search(&keys, &query);
-        let fetching: Vec<String> = more.iter().filter_map(|more| more.fetching.clone()).collect();
-        let problems: Vec<String> = more.iter().filter_map(|more| more.problem.clone()).collect();
-        let mut found = model::search(&reports.found(), more.into_iter().flat_map(|more| more.reasons), &query);
-        let count = found.len();
-        found.truncate(FOUND);
-        let said = match count {
-            0 => "No commit matches.".to_string(),
-            _ if count > FOUND => format!("The newest {FOUND} of {count} commits found."),
-            _ => format!("{count} found."),
-        };
-        let rows = found
-            .into_iter()
-            .map(|found| {
-                let commit = &found.commit;
-                let href = route::with_query(
-                    &runs_href(&found.month, day_of(&commit.date), &found.branch),
-                    &[("sha", commit.sha.clone())],
-                );
-                // How many workflows failed or were cancelled, named on hover.
-                let not_green: Vec<String> = commit
-                    .not_green_workflows()
-                    .into_iter()
-                    .map(|(workflow, worst, passed)| {
-                        format!("{workflow}: {worst}{}", if passed { ", then passed" } else { "" })
-                    })
-                    .collect();
-                let outcome = model::outcome(commit);
-                let class = match outcome.as_str() {
-                    "green" => "green",
-                    "CI did not run" => "muted",
-                    _ => "not-green-list",
-                };
-                let reasons = found
-                    .reasons
-                    .into_iter()
-                    .map(|reason| view! {
-                        <div>
-                            <span class="where">{format!("[{}]", reason.place)}</span>
-                            " "
-                            // A plugin gave this, so a link is only made if it is safe.
-                            {match reason.url.filter(|url| crate::view::safe_href(url)) {
-                                Some(url) => view! { <a href=url>{reason.what}</a> }.into_any(),
-                                None => view! { <span>{reason.what}</span> }.into_any(),
-                            }}
-                        </div>
-                    })
-                    .collect_view();
-                view! {
-                    <tr>
-                        <td><a href=href.clone()>{when(&commit.date)}</a></td>
-                        <td>
-                            <a class="branch" href=found.links.commit(&commit.sha)
-                                title=format!("The commit on {}, on {}", found.branch, forge().name())>
-                                {ui::icon(forge().mark())}
-                                {found.branch.clone()}
-                            </a>
-                        </td>
-                        <td><a class="sha" href=href>{commit.short()}</a></td>
-                        <td>{commit.title.clone()}</td>
-                        <td class="why">{reasons}</td>
-                        <td><span class=class title=not_green.join("\n")>{outcome}</span></td>
-                    </tr>
-                }
-            })
-            .collect_view();
-        view! {
-            {ui::problems("reports", &reports.problems)}
-            {fetching.into_iter().map(ui::fetching).collect_view()}
-            {problems.into_iter().map(|problem| view! { <p class="note problem">{problem}</p> }).collect_view()}
-            <p class="note">{said}</p>
-            {(count > 0).then(|| view! {
-                <table class="list found">
-                    <thead><tr><th>"When (UTC)"</th><th>"Branch"</th><th>"Commit"</th><th>"Title"</th><th>"Failing"</th><th>"Outcome"</th></tr></thead>
-                    <tbody>{rows}</tbody>
-                </table>
-            })}
-        }
-        .into_any()
-    };
     view! {
         <h1>"Commits found: " <code>{shown}</code></h1>
-        {body}
+        {render::live(move || found(&keys, &query))}
     }
     .into_any()
+}
+
+/// What the search found, as a view.
+fn found(keys: &[String], query: &str) -> View {
+    let Some(reports) = fetch::reports(keys) else {
+        return vec![Node::Fetching(format!("the reports of {} months", keys.len()))];
+    };
+    // Plugins add what they find, such as the tests which failed, once they have it.
+    let more = plugin::search(keys, query);
+    let problem = |text: String| Node::Note { text, tone: Tone::Problem };
+    let mut page = Vec::new();
+    if !reports.problems.is_empty() {
+        page.push(super::ui::problems_note("reports", &reports.problems));
+    }
+    page.extend(more.iter().filter_map(|more| more.fetching.clone()).map(Node::Fetching));
+    page.extend(more.iter().filter_map(|more| more.problem.clone()).map(problem));
+    let mut found = model::search(&reports.found(), more.into_iter().flat_map(|more| more.reasons), query);
+    let count = found.len();
+    found.truncate(FOUND);
+    let said = match count {
+        0 => "No commit matches.".to_string(),
+        _ if count > FOUND => format!("The newest {FOUND} of {count} commits found."),
+        _ => format!("{count} found."),
+    };
+    page.push(Node::Note { text: said, tone: Tone::Plain });
+    if count == 0 {
+        return page;
+    }
+    let rows = found
+        .into_iter()
+        .map(|found| {
+            let commit = &found.commit;
+            let href = route::with_query(&runs_href(&found.month, day_of(&commit.date), &found.branch), &[("sha", commit.sha.clone())]);
+            let link = |text: String, look| Node::Link(Link { href: Some(href.clone()), text, look, ..Link::default() });
+            let branch = Link {
+                href: Some(found.links.commit(&commit.sha)),
+                text: found.branch.clone(),
+                title: Some(format!("The commit on {}, on {}", found.branch, forge().name())),
+                mark: Some(Marked::Forge),
+                ..Link::default()
+            };
+            // The workflows that failed or were cancelled are named on hover.
+            let not_green: Vec<String> = commit.not_green_workflows().into_iter().map(|(workflow, worst, passed)| format!("{workflow}: {worst}{}", if passed { ", then passed" } else { "" })).collect();
+            let outcome = model::outcome(commit);
+            let state = match outcome.as_str() {
+                "green" => State::Good,
+                "CI did not run" => State::Quiet,
+                _ => State::Bad,
+            };
+            let reasons = found
+                .reasons
+                .into_iter()
+                .map(|reason| {
+                    // A plugin gave the link, and the renderer only makes it if it is safe.
+                    let what = match reason.url {
+                        Some(url) => Node::Link(Link { href: Some(url), text: reason.what, ..Link::default() }),
+                        None => Node::Text(reason.what),
+                    };
+                    Node::Line(vec![Node::Muted(format!("[{}]", reason.place)), Node::Text(" ".into()), what])
+                })
+                .collect();
+            vec![
+                Cell::Of(vec![link(when(&commit.date), LinkLook::Plain)]),
+                Cell::Of(vec![Node::Link(branch)]),
+                Cell::Of(vec![link(commit.short(), LinkLook::Code)]),
+                Cell::Of(vec![Node::Text(commit.title.clone())]),
+                Cell::Of(reasons),
+                Cell::Of(vec![Node::Said { text: outcome, title: Some(not_green.join("\n")), state }]),
+            ]
+        })
+        .collect();
+    let head = ["When (UTC)", "Branch", "Commit", "Title", "Failing", "Outcome"].into_iter().map(|text| Head { text: text.into(), name: if text == "Failing" { "why".into() } else { String::new() }, ..Head::default() }).collect();
+    page.push(Node::Table(Table { head, rows, name: "found".into(), ..Table::default() }));
+    page
 }

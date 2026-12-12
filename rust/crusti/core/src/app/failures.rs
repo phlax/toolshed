@@ -1,9 +1,11 @@
 //! The runs which failed in a month or on a day, and the jobs which failed most, which choosing
 //! filters them by.
 
+use super::render;
 use super::ui::{self, PAGE};
 use crate::model::{self, Allowed, Failure, FailureRow, Links};
 use crate::route;
+use crate::view::{Action, Cell, Head, Node, Shade, Table, Tone};
 use leptos::prelude::*;
 use std::sync::Arc;
 
@@ -74,38 +76,44 @@ impl Filter {
     }
 }
 
-/// The jobs which failed most, each of which lists the runs it failed in.
-pub fn most_failed_jobs(failures: &[&Failure], filter: Filter) -> impl IntoView + use<> {
-    let most = model::most_failed(failures);
-    let max = most.first().map_or(0.0, |(_, _, count)| f64::from(*count));
-    let rows = most
-        .into_iter()
-        .take(15)
-        .map(|(workflow, job, count)| {
-            let chosen = (workflow.clone(), job.clone());
-            let picked = chosen.clone();
-            view! {
-                <tr
-                    class=move || {
-                        let this = (Some(picked.0.clone()), Some(picked.1.clone()));
-                        if (filter.workflow.get(), filter.job.get()) == this { "pick picked" } else { "pick" }
-                    }
-                    title="List the runs in which this job failed"
-                    on:click=move |_| filter.choose_failed(Some(chosen.0.clone()), Some(chosen.1.clone()))
-                >
-                    <th>{job}</th>
-                    <td class="muted">{workflow}</td>
-                    {ui::shaded(ui::Shade::Failed, count.to_string(), f64::from(count), max)}
-                </tr>
-            }
-        })
-        .collect_view();
-    view! {
-        <section>
-            <h2 class="failed">"Failed jobs"</h2>
-            <table class="list"><tbody>{rows}</tbody></table>
-        </section>
+/// The message a view sends to choose a workflow, or a job of it, whose failed runs to list.
+const CHOOSE: &str = "crusti/failed";
+
+impl Filter {
+    /// Takes the message that chooses a workflow or job. A table row carries it (`pick`), so
+    /// that picking the row changes the filter, and whatever reads the filter is drawn again.
+    pub fn takes_picks(self) {
+        super::plugin::handle(CHOOSE, move |args| {
+            let said = |name: &str| args.get(name).and_then(|value| value.as_str()).map(str::to_string);
+            self.choose_failed(said("workflow"), said("job"));
+        });
     }
+
+    /// The action of a row that chooses a workflow, or a job of it.
+    pub fn pick(workflow: &str, job: Option<&str>) -> Action {
+        Action { name: CHOOSE.into(), args: serde_json::json!({ "workflow": workflow, "job": job }) }
+    }
+}
+
+/// The jobs that failed most. Picking one lists the runs it failed in.
+pub fn most_failed_jobs(failures: &[&Failure], filter: Filter) -> impl IntoView + use<> {
+    let most: Vec<(String, String, u32)> = model::most_failed(failures).into_iter().take(15).collect();
+    render::live(move || {
+        let max = most.first().map_or(0.0, |(_, _, count)| f64::from(*count));
+        let chosen = (filter.workflow.get(), filter.job.get());
+        let rows = most
+            .iter()
+            .map(|(workflow, job, count)| vec![Cell::Name(job.clone()), Cell::Muted(workflow.clone()), Cell::Count { text: count.to_string(), shade: Some(Shade::Failed), value: f64::from(*count), most: max }])
+            .collect();
+        let table = Table {
+            rows,
+            picks: most.iter().map(|(workflow, job, _)| Some(Filter::pick(workflow, Some(job)))).collect(),
+            picked: most.iter().position(|(workflow, job, _)| chosen == (Some(workflow.clone()), Some(job.clone()))),
+            pick_title: Some("List the runs in which this job failed".into()),
+            ..Table::default()
+        };
+        vec![Node::Section { name: String::new(), of: vec![Node::Heading { text: "Failed jobs".into(), tone: Tone::Failed }, Node::Table(table)] }]
+    })
 }
 
 /// The failed runs, filtered, and the controls of the filter.
@@ -181,42 +189,35 @@ pub fn failure_table(links: &Links, failures: &[&Failure], allowed: &[&Failure],
     };
 
     let links = links.clone();
+    let matching = {
+        let rows = rows.clone();
+        Memo::new(move |_| rows.iter().filter(|row| filter.matches(row)).count())
+    };
     let listed = move || {
         let allowed = filter.allowed.get();
-        let matching: Vec<&FailureRow> = rows.iter().filter(|row| filter.matches(row)).collect();
-        let count = matching.len();
-        let body = matching
+        let shown: Vec<&FailureRow> = rows.iter().filter(|row| filter.matches(row)).take(filter.shown.get()).collect();
+        let body = shown
             .iter()
-            .take(filter.shown.get())
             .map(|row| {
-                let jobs = allowed
-                    .jobs(row)
-                    .into_iter()
-                    .map(|(job, is_allowed)| {
-                        view! {
-                            <span class="job">{job.to_string()}</span>
-                            {is_allowed.then(|| view! { <span class="tag">"allowed to fail"</span> })}
-                        }
-                    })
-                    .collect_view();
-                view! {
-                    <tr class=if row.is_failure { "" } else { "allowed" }>
-                        <td class="muted">{row.when.clone()}</td>
-                        <td>{ui::sha_link(links.commit(&row.sha), &row.sha)}</td>
-                        <td>{row.workflow.clone()}</td>
-                        <td class="jobs">{jobs}</td>
-                        <td>{links.run(&row.run_id).map(ui::run_link)}</td>
-                    </tr>
+                let mut jobs = Vec::new();
+                for (at, (job, is_allowed)) in allowed.jobs(row).into_iter().enumerate() {
+                    jobs.push(Node::Text(format!("{}{job}", if at > 0 { ", " } else { "" })));
+                    if is_allowed {
+                        jobs.push(Node::Tag { text: "allowed to fail".into(), title: String::new() });
+                    }
                 }
+                vec![
+                    Cell::Muted(row.when.clone()),
+                    Cell::Of(vec![Node::Commit { href: links.commit(&row.sha), sha: row.sha.clone() }]),
+                    Cell::Of(vec![Node::Text(row.workflow.clone())]),
+                    Cell::Of(jobs),
+                    Cell::Of(links.run(&row.run_id).map(|href| Node::Run { href }).into_iter().collect()),
+                ]
             })
-            .collect_view();
-        view! {
-            <table class="list failures">
-                <thead><tr><th>"Committed (UTC)"</th><th>"Commit"</th><th>"Workflow"</th><th>"Failed jobs"</th><th></th></tr></thead>
-                <tbody>{body}</tbody>
-            </table>
-            {ui::more(filter.shown, count)}
-        }
+            .collect();
+        let faded = shown.iter().enumerate().filter(|(_, row)| !row.is_failure).map(|(at, _)| at).collect();
+        let head = ["Committed (UTC)", "Commit", "Workflow", "Failed jobs", ""].into_iter().map(|text| Head { text: text.into(), name: if text == "Failed jobs" { "jobs".into() } else { String::new() }, ..Head::default() }).collect();
+        vec![Node::Table(Table { head, rows: body, name: "failures".into(), faded, ..Table::default() })]
     };
-    view! { {controls} {listed} }.into_any()
+    view! { {controls} {render::live(listed)} {move || ui::more(filter.shown, matching.get())} }.into_any()
 }

@@ -94,6 +94,105 @@ pub struct Action {
 pub enum Marked {
     Pull,
     Issue,
+    /// Anything else on the forge, marked with the forge's own mark.
+    Forge,
+}
+
+/// How large a share of something passed. It is drawn as a colour.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Rate {
+    /// There is no rate, as when CI did not run.
+    #[default]
+    None,
+    /// Under 80%.
+    Low,
+    /// 80% or more.
+    Fair,
+    /// 90% or more.
+    Good,
+    /// All of it.
+    Full,
+    /// Not a rate of one thing: the tab for all of them, which is drawn outlined. A row of
+    /// tabs with this tab is drawn filled even when no other tab has a rate.
+    All,
+}
+
+impl Rate {
+    /// The colour for a rate out of 100.
+    pub fn of(rate: Option<f64>) -> Rate {
+        match rate {
+            None => Rate::None,
+            Some(rate) if rate >= 100.0 => Rate::Full,
+            Some(rate) if rate >= 90.0 => Rate::Good,
+            Some(rate) if rate >= 80.0 => Rate::Fair,
+            Some(_) => Rate::Low,
+        }
+    }
+}
+
+/// A cell of a grid: a rate as a colour, which may link somewhere.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GridCell {
+    pub text: String,
+    /// What is said on hover.
+    pub title: String,
+    /// Where it goes. The link is only made if it is safe (`safe_href`).
+    pub href: Option<String>,
+    pub rate: Rate,
+}
+
+/// A row of a grid: what it is of, its cells, and its total.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GridRow {
+    pub name: String,
+    /// Where the name goes. The link is only made if it is safe (`safe_href`).
+    pub href: Option<String>,
+    pub cells: Vec<GridCell>,
+    pub total: GridCell,
+}
+
+/// A grid of rates: a row for each of something, such as a branch, and a column for each
+/// period, such as a month or a day, with a total at the end of each row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Grid {
+    /// The heading of each column, and where it goes if it is a link.
+    pub head: Vec<(String, Option<String>)>,
+    /// The heading of the totals.
+    pub total: String,
+    pub rows: Vec<GridRow>,
+    /// The column picked out, such as the day in view.
+    pub current: Option<usize>,
+    /// Whether the cells are small and show their rate only by their colour.
+    pub dots: bool,
+    /// With a key, a row flashes when it is new, and a cell when what it says changes.
+    pub flash: Option<String>,
+}
+
+/// How a run went, which a dot is coloured by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Went {
+    Passed,
+    Failed,
+    Cancelled,
+    Pending,
+    #[default]
+    Other,
+    /// It did not run. The dot is drawn as an outline.
+    None,
+}
+
+/// A small square for one of a row of things, such as a workflow's latest run on a commit.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Dot {
+    pub went: Went,
+    /// Where it goes. It is only a link if this is safe (`safe_href`).
+    pub href: Option<String>,
+    /// What is said on hover.
+    pub title: String,
 }
 
 /// How a count is shaded: as what passed, failed or was cancelled.
@@ -217,6 +316,13 @@ pub enum Cell {
     },
     /// Secondary text.
     Muted(String),
+    /// A rate, with the cell filled in its colour.
+    Rate {
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        rate: Rate,
+    },
     /// A cell that says more on hover.
     Said {
         #[serde(default)]
@@ -254,6 +360,15 @@ pub struct Table {
     pub keys: Vec<(String, u64)>,
     /// What is said in place of the table when it has no rows.
     pub empty: Option<String>,
+    /// The rows that matter less, by their place. They are drawn as secondary text.
+    pub faded: Vec<usize>,
+    /// What picking each row does, by the row's place. A row with an action is drawn as one
+    /// the reader can pick, and the action is sent when they click it.
+    pub picks: Vec<Option<Action>>,
+    /// What a row that can be picked says on hover.
+    pub pick_title: Option<String>,
+    /// The row that is picked now.
+    pub picked: Option<usize>,
 }
 
 /// A choice between views of a page. Each is a link, which is only made if it is safe
@@ -273,6 +388,9 @@ pub struct Tab {
     pub title: Option<String>,
     /// The state in words, for readers who do not see its colour.
     pub said: Option<String>,
+    /// The share that passed of what it leads to. A row of tabs where any has a rate is
+    /// drawn filled, each in the colour of its rate. A tab for all of them has `Rate::All`.
+    pub rate: Option<Rate>,
     /// With a key, the count flashes when it changes. A key starts with the plugin's name
     /// and a `/`.
     pub flash: Option<String>,
@@ -420,6 +538,24 @@ pub enum Node {
         #[serde(default)]
         state: State,
     },
+    /// A strip of days. Each is a tab: its text is the day, and it is coloured by its rate.
+    /// With a flash key, a day flashes when its title changes.
+    Days(Vec<Tab>),
+    /// A strip of months, drawn as a strip of days is, with wider cells.
+    Months(Vec<Tab>),
+    Grid(Grid),
+    /// A rate, picked out in its colour, as in a headline. With a flash key it flashes when
+    /// its text changes.
+    Rate {
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        rate: Rate,
+        #[serde(default)]
+        flash: Option<String>,
+    },
+    /// A row of small squares, each coloured by how something went.
+    Dots(Vec<Dot>),
     /// A line of its own, inside a table cell or a paragraph.
     Line(View),
     /// Things side by side on one line. If there is no room the first is cut short and the
@@ -476,6 +612,15 @@ pub enum Node {
         #[serde(default)]
         most: f64,
     },
+    /// A line chart of rates out of 100, with labels under the points at these indexes.
+    Trend {
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        points: Vec<Point>,
+        #[serde(default)]
+        labels: Vec<(usize, String)>,
+    },
     /// A column chart, with labels under the points at these indexes.
     Columns {
         #[serde(default)]
@@ -511,6 +656,9 @@ pub fn own(view: &mut View, plugin: &str) {
             Node::Link(link) => link.act = link.act.take().filter(|act| named(&act.name)),
             Node::Line(of) | Node::Fit(of) | Node::Badge(of) | Node::Headline(of) | Node::About(of) | Node::Group(of) | Node::Section { of, .. } => own(of, plugin),
             Node::Table(table) => {
+                for pick in &mut table.picks {
+                    *pick = pick.take().filter(|act| named(&act.name));
+                }
                 for cell in table.rows.iter_mut().flatten() {
                     if let Cell::Of(of) | Cell::Head(of) | Cell::Said { of, .. } = cell {
                         own(of, plugin);
@@ -571,6 +719,36 @@ mod tests {
         assert!(matches!(&table.rows[0][1], Cell::Head(of) if acts(&of[0])));
         let Node::Fold(fold) = &view[7] else { panic!() };
         assert!(!acts(&fold.items[0].head[0]));
+    }
+
+    #[test]
+    fn a_table_keeps_only_the_picks_of_its_plugin() {
+        let pick = |name: &str| Some(Action { name: name.into(), args: serde_json::Value::Null });
+        let mut view = vec![Node::Table(Table { picks: vec![pick("junit/pick"), pick("oncall/pick"), pick("crusti/failed"), None], ..Table::default() })];
+        own(&mut view, "junit");
+        let Node::Table(table) = &view[0] else { panic!() };
+        // The places stay, so the rows after keep their own.
+        assert_eq!(table.picks, [pick("junit/pick"), None, None, None]);
+    }
+
+    #[test]
+    fn the_nodes_ci_pages_use_survive_being_serialized() {
+        let tab = Tab { text: "main".into(), href: "#/2026/main".into(), rate: Some(Rate::Good), flash: Some("x".into()), ..Tab::default() };
+        let cell = GridCell { text: "90.0%".into(), title: "t".into(), href: Some("#/2026-11/main".into()), rate: Rate::Good };
+        let view: View = vec![
+            Node::Tabs(vec![Tab { rate: Some(Rate::All), ..Tab::default() }, tab.clone()]),
+            Node::Days(vec![tab.clone()]),
+            Node::Months(vec![tab]),
+            Node::Rate { text: "75.1%".into(), rate: Rate::Low, flash: Some("headline".into()) },
+            Node::Dots(vec![Dot { went: Went::Failed, href: Some("https://example.com/run".into()), title: "a: failure".into() }, Dot { went: Went::None, ..Dot::default() }]),
+            Node::Trend { name: "by day".into(), points: vec![Point { value: Some(50.0), tip: "half".into(), href: None }], labels: vec![(0, "01".into())] },
+            Node::Grid(Grid { head: vec![("Jan".into(), Some("#/2026-01".into()))], total: "2026".into(), rows: vec![GridRow { name: "main".into(), href: None, cells: vec![cell.clone()], total: cell }], current: Some(0), dots: true, flash: Some("branches".into()) }),
+            Node::Link(Link { mark: Some(Marked::Forge), ..Link::default() }),
+            Node::Table(Table { rows: vec![vec![Cell::Rate { text: "100%".into(), rate: Rate::Full }]], faded: vec![0], picks: vec![Some(Action { name: "crusti/failed".into(), args: serde_json::json!({ "workflow": "a" }) })], pick_title: Some("pick".into()), picked: Some(0), ..Table::default() }),
+        ];
+        let json = serde_json::to_string(&view).unwrap();
+        assert_eq!(serde_json::from_str::<View>(&json).unwrap(), view);
+        assert_eq!((Rate::of(None), Rate::of(Some(79.9)), Rate::of(Some(80.0)), Rate::of(Some(90.0)), Rate::of(Some(100.0))), (Rate::None, Rate::Low, Rate::Fair, Rate::Good, Rate::Full));
     }
 
     #[test]
