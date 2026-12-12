@@ -1,12 +1,13 @@
 //! What the pages have in common: the header, the steps between periods, tabs, the days of a
 //! month, charts, links to the forge, and how many of a list are shown.
 
-use super::fetch::{self, Fetched, has_report, has_year};
+use super::fetch::{self, Fetched, has_report};
 use super::flash::{self, flash};
 use super::{this_year, today, window};
-use crate::chart::{self, Point};
+use crate::chart::Point;
 use crate::model::{self, Tally, forge, month_name, period_name, rate_class, rate_text};
 use crate::route::{self, Route, Window, month_href, runs_href};
+use crate::view::{self, Node, Rate};
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
@@ -120,51 +121,25 @@ pub fn month_steps(title: String, month: &str, day: Option<&str>, branch: &str, 
     title_bar(title, before, after)
 }
 
-pub fn year_steps<F: Fn(i32) -> String>(year: i32, href: F) -> impl IntoView + use<F> {
-    let before = has_year(year - 1).then(|| (href(year - 1), (year - 1).to_string()));
-    let after = (year < this_year() && has_year(year + 1)).then(|| (href(year + 1), (year + 1).to_string()));
-    title_bar(year.to_string(), before, after)
-}
-
-/// All the branches together, then each, over a year: the same on each page of a year.
-pub fn year_tabs(year: i32, rows: &[model::YearRow], current: Option<&str>) -> impl IntoView + use<> {
-    let tabs = rows
-        .iter()
-        .map(|row| {
-            let tab = Tab { name: row.branch.clone(), tally: Some(row.total), href: Route::Branch { year, branch: row.branch.clone() }.href() };
-            tab.view(current == Some(row.branch.as_str()))
-        })
-        .collect_view();
+/// The tabs of a year: all the branches together, then each. Every page of a year has them.
+pub fn year_tabs(year: i32, rows: &[model::YearRow], current: Option<&str>) -> Node {
+    let tabs = rows.iter().map(|row| branch_tab(&row.branch, Some(row.total), Route::Branch { year, branch: row.branch.clone() }.href(), current == Some(row.branch.as_str())));
     tab_bar(Route::Year(Some(year)).href(), current.is_none(), tabs)
 }
 
-/// A branch, as a tab, coloured by how it went.
-pub struct Tab {
-    pub name: String,
-    pub tally: Option<Tally>,
-    pub href: String,
+/// A branch as a tab, coloured by how it went.
+pub fn branch_tab(name: &str, tally: Option<Tally>, href: String, current: bool) -> view::Tab {
+    let title = match tally.filter(|t| t.with_ci > 0) {
+        Some(t) => format!("{}: {}", rate_text(t.rate()), t.title()),
+        None => "CI did not run".to_string(),
+    };
+    view::Tab { text: name.to_string(), href, current, title: Some(title), rate: Some(Rate::of(tally.and_then(|t| t.rate()))), ..view::Tab::default() }
 }
 
-impl Tab {
-    pub fn view(self, current: bool) -> impl IntoView {
-        let rate = self.tally.and_then(|t| t.rate());
-        let class = format!("tab {}{}", rate_class(rate), if current { " current" } else { "" });
-        let title = match self.tally.filter(|t| t.with_ci > 0) {
-            Some(t) => format!("{}: {}", rate_text(t.rate()), t.title()),
-            None => "CI did not run".to_string(),
-        };
-        view! { <a class=class title=title href=self.href>{self.name}</a> }
-    }
-}
-
-/// The tab of all the branches, then those of each.
-pub fn tab_bar(all: String, all_current: bool, tabs: impl IntoView) -> impl IntoView {
-    view! {
-        <nav class="tabs">
-            <a class=if all_current { "tab all current" } else { "tab all" } href=all>"All branches"</a>
-            {tabs}
-        </nav>
-    }
+/// The tab for all the branches, then the tab of each.
+pub fn tab_bar(all: String, all_current: bool, tabs: impl IntoIterator<Item = view::Tab>) -> Node {
+    let all = view::Tab { text: "All branches".into(), href: all, current: all_current, rate: Some(Rate::All), ..view::Tab::default() };
+    Node::Tabs(std::iter::once(all).chain(tabs).collect())
 }
 
 /// Notes that a page has no headline, so that the first it has flashes.
@@ -172,90 +147,68 @@ pub fn no_headline() {
     flash::value(&flash::on_page("headline"), "");
 }
 
-/// How the commits went, which pass rate is the headline of a page.
-pub fn headline(tally: Tally, any_branch: bool) -> impl IntoView {
-    let rate = rate_text(tally.rate());
-    let changed = flash::value(&flash::on_page("headline"), &rate);
-    view! {
-        <p class="headline">
-            <span class=format!("badge {}", rate_class(tally.rate())) use:flash=changed>{rate}</span>
-            " of the " {tally.with_ci} " commits that CI ran on"
-            {any_branch.then_some(", on any branch,")}
-            " fully passed, and " {tally.not_green} " had a failed or cancelled workflow."
-        </p>
-    }
+/// The headline of a page: the pass rate of its commits, and how many there were.
+pub fn headline(tally: Tally, any_branch: bool) -> Node {
+    let rest = format!(
+        " of the {} commits that CI ran on{} fully passed, and {} had a failed or cancelled workflow.",
+        tally.with_ci,
+        if any_branch { ", on any branch," } else { "" },
+        tally.not_green
+    );
+    Node::Headline(vec![Node::Rate { text: rate_text(tally.rate()), rate: Rate::of(tally.rate()), flash: Some("headline".into()) }, Node::Text(rest)])
 }
 
-/// The days of a month, each coloured by how it went and linked to it, or to the month from the
-/// day which is chosen.
-pub fn day_strip(month: &str, day: Option<&str>, branch: &str, link: Link, tally_of: &dyn Fn(&str) -> Tally) -> impl IntoView + use<> {
+/// The days of a month, each coloured by how it went. A day links to itself, and the chosen
+/// day links back to the month.
+pub fn day_strip(month: &str, day: Option<&str>, branch: &str, link: Link, tally_of: &dyn Fn(&str) -> Tally) -> Node {
     days_strip(&model::days_of(month), day, &|date, selected| link(month, (!selected).then_some(date), branch), tally_of)
 }
 
-/// Some days, each coloured by how it went and linked to `href` of it and whether it is the one
-/// chosen.
-pub fn days_strip(dates: &[String], day: Option<&str>, href: &dyn Fn(&str, bool) -> String, tally_of: &dyn Fn(&str) -> Tally) -> impl IntoView + use<> {
-    let days = dates
-        .iter()
-        .map(|date| {
-            let on = Some(tally_of(date)).filter(|t| t.with_ci > 0);
-            let selected = day == Some(date.as_str());
-            let class = format!("day {}{}", rate_class(on.and_then(|t| t.rate())), if selected { " selected" } else { "" });
-            let href = href(date, selected);
-            let title = Tally::describe(on, date);
-            // As its title says, as it shows the day, and how it went only by its colour.
-            let changed = flash::value(&flash::on_page(&format!("day-strip {date}")), &title);
-            view! { <a class=class href=href title=title use:flash=changed>{date[8..].to_string()}</a> }
-        })
-        .collect_view();
-    view! { <div class="days">{days}</div> }
+/// Some days, each coloured by how it went. `href` says where a day links to, given the day
+/// and whether it is the chosen one.
+pub fn days_strip(dates: &[String], day: Option<&str>, href: &dyn Fn(&str, bool) -> String, tally_of: &dyn Fn(&str) -> Tally) -> Node {
+    let days = dates.iter().map(|date| {
+        let on = Some(tally_of(date)).filter(|t| t.with_ci > 0);
+        let selected = day == Some(date.as_str());
+        view::Tab {
+            text: date[8..].to_string(),
+            href: href(date, selected),
+            current: selected,
+            title: Some(Tally::describe(on, date)),
+            rate: Some(Rate::of(on.and_then(|t| t.rate()))),
+            flash: Some(format!("day-strip {date}")),
+            ..view::Tab::default()
+        }
+    });
+    Node::Days(days.collect())
 }
 
-/// How each day of a month went, as a line.
-pub fn by_day(month: &str, branch: &str, link: Link, tally_of: &dyn Fn(&str) -> Tally) -> impl IntoView + use<> {
+/// How each day of a month went, as a line chart under its heading.
+pub fn by_day(month: &str, branch: &str, link: Link, tally_of: &dyn Fn(&str) -> Tally) -> Vec<Node> {
     let dates = model::days_of(month);
-    let passed: Vec<Point> = dates
-        .iter()
-        .map(|date| {
-            let on = Some(tally_of(date)).filter(|t| t.with_ci > 0);
-            Point {
-                value: on.and_then(|t| t.rate()),
-                tip: Tally::describe(on, date),
-                href: on.map(|_| link(month, Some(date.as_str()), branch)),
-            }
-        })
-        .collect();
-    let labels: Vec<(usize, String)> =
-        dates.iter().enumerate().filter(|(i, _)| i % 5 == 0).map(|(i, date)| (i, date[8..].to_string())).collect();
-    view! {
-        <h2>"Commits which fully passed, by day"</h2>
-        {svg("chart", chart::line("Commits which fully passed, by day", &passed, &labels))}
-    }
+    let points = dates.iter().map(|date| {
+        let on = Some(tally_of(date)).filter(|t| t.with_ci > 0);
+        Point { value: on.and_then(|t| t.rate()), tip: Tally::describe(on, date), href: on.map(|_| link(month, Some(date.as_str()), branch)) }
+    });
+    let labels = dates.iter().enumerate().filter(|(i, _)| i % 5 == 0).map(|(i, date)| (i, date[8..].to_string())).collect();
+    let name = "Commits which fully passed, by day";
+    vec![Node::Heading { text: name.into(), tone: view::Tone::Plain }, Node::Trend { name: name.into(), points: points.collect(), labels }]
 }
 
-/// How each week went, as a line, linked to the month each starts in.
-pub fn by_week(weeks: &[model::Week], branch: &str) -> impl IntoView + use<> {
+/// How each week went, as a line chart under its heading. A week links to the month it
+/// starts in.
+pub fn by_week(weeks: &[model::Week], branch: &str) -> Vec<Node> {
     let labels = model::month_labels(weeks.iter().map(|week| week.start.as_str()));
-    let passed: Vec<Point> = weeks
-        .iter()
-        .map(|week| Point {
-            value: week.tally.rate(),
-            href: has_report(week.month()).then(|| month_href(week.month(), None, branch)),
-            tip: match week.tally.rate() {
-                Some(rate) => format!(
-                    "Week of {}: {} of {} commits fully passed",
-                    week.start,
-                    rate_text(Some(rate)),
-                    week.tally.with_ci
-                ),
-                None => format!("Week of {}: CI did not run", week.start),
-            },
-        })
-        .collect();
-    view! {
-        <h2>"Commits which fully passed, by week"</h2>
-        {svg("chart", chart::line("Commits which fully passed, by week", &passed, &labels))}
-    }
+    let points = weeks.iter().map(|week| Point {
+        value: week.tally.rate(),
+        href: has_report(week.month()).then(|| month_href(week.month(), None, branch)),
+        tip: match week.tally.rate() {
+            Some(rate) => format!("Week of {}: {} of {} commits fully passed", week.start, rate_text(Some(rate)), week.tally.with_ci),
+            None => format!("Week of {}: CI did not run", week.start),
+        },
+    });
+    let name = "Commits which fully passed, by week";
+    vec![Node::Heading { text: name.into(), tone: view::Tone::Plain }, Node::Trend { name: name.into(), points: points.collect(), labels }]
 }
 
 /// The choices of a select, as (value, label), with the one chosen.
@@ -316,15 +269,9 @@ pub fn keep_in_url(pairs: impl Fn() -> Vec<(&'static str, String)> + 'static) {
     });
 }
 
-/// That some of what a page is of could not be fetched or read.
-pub fn problems(what: &str, months: &[String]) -> Option<impl IntoView + use<>> {
-    (!months.is_empty()).then(|| {
-        view! {
-            <p class="note problem">
-                {format!("The {what} of {} could not be fetched or read, so are left out.", months.join(", "))}
-            </p>
-        }
-    })
+/// Says which months' files could not be fetched or read, as a node.
+pub fn problems_note(what: &str, months: &[String]) -> Node {
+    Node::problem(format!("The {what} of {} could not be fetched or read, so are left out.", months.join(", ")))
 }
 
 /// That what a page is of could not be had, and why.

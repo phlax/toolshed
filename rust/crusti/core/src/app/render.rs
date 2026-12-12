@@ -4,7 +4,7 @@ use super::ui;
 use crate::chart::{self, Point};
 use super::flash::{self, flash};
 use super::plugin;
-use crate::view::{Cell, Fold, Icon, Link, LinkLook, Marked, Node, State, Status, Tab, Table, TableLook, Tone, View, Week, When, data_href, safe_href};
+use crate::view::{Cell, Dot, Fold, Grid, GridCell, Icon, Link, LinkLook, Marked, Node, Rate, State, Status, Tab, Table, TableLook, Tone, View, Week, Went, When, data_href, safe_href};
 use leptos::prelude::*;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
@@ -30,6 +30,11 @@ pub fn left_page() {
 /// How many rows are shown of what is paged under a key, while the page is shown.
 pub fn shown(key: &str) -> ArcRwSignal<usize> {
     SHOWN.with_borrow_mut(|shown| shown.entry(key.to_string()).or_insert_with(|| ArcRwSignal::new(ui::PAGE)).clone())
+}
+
+/// Renders one node.
+pub fn one(of: Node) -> AnyView {
+    node(of)
 }
 
 pub fn view(view: View) -> AnyView {
@@ -74,6 +79,21 @@ fn sync_folds() {
     }
 }
 
+fn dot(dot: Dot) -> AnyView {
+    let class = match dot.went {
+        Went::Passed => "run ok",
+        Went::Failed => "run bad",
+        Went::Cancelled => "run cancelled",
+        Went::Pending => "run pending",
+        Went::Other => "run other",
+        Went::None => "run none",
+    };
+    match dot.href.filter(|href| linked(href)) {
+        Some(href) => view! { <a class=class href=href title=dot.title></a> }.into_any(),
+        None => view! { <span class=class title=dot.title></span> }.into_any(),
+    }
+}
+
 fn icon(icon: Icon) -> impl IntoView {
     let paths = icon.paths.into_iter().map(|d| view! { <path fill="currentColor" d=d></path> }).collect_view();
     view! {
@@ -105,6 +125,7 @@ fn link(link: Link) -> AnyView {
         (LinkLook::Action, _) => Some(ui::icon(ui::PLAY_ICON)),
         (_, Some(Marked::Pull)) => Some(ui::icon(ui::PULL_ICON)),
         (_, Some(Marked::Issue)) => Some(ui::icon(ui::ISSUE_ICON)),
+        (_, Some(Marked::Forge)) => Some(ui::icon(crate::model::forge().mark())),
         _ => None,
     };
     let text = if link.look == LinkLook::Code { view! { <code>{link.text}</code> }.into_any() } else { link.text.into_any() };
@@ -174,6 +195,7 @@ fn cell(cell: Cell, name: &str) -> AnyView {
         Cell::Name(text) => view! { <th scope="row" class=classes(&[name])>{text}</th> }.into_any(),
         Cell::Head(of) => view! { <th scope="row" class=classes(&[name])>{view(of)}</th> }.into_any(),
         Cell::Muted(text) => view! { <td class=classes(&[name, "muted"])>{text}</td> }.into_any(),
+        Cell::Rate { text, rate } => view! { <td class=classes(&[name, "cell", rated(rate)])>{text}</td> }.into_any(),
         Cell::Count { text, shade: None, .. } => view! { <td class=classes(&[name, "count"])>{text}</td> }.into_any(),
         Cell::Count { text, shade: Some(shade), value, most } => ui::shaded(shade, text, value, most).into_any(),
         Cell::Said { of, title, step, head } => {
@@ -195,14 +217,74 @@ fn table(table: Table) -> AnyView {
     (move || view! { {rows(table.clone(), shown.get())} {(count > shown.get()).then(|| ui::more(shown, count))} }).into_any()
 }
 
-/// A table, of its first rows.
-fn rows(table: Table, shown: usize) -> AnyView {
-    let look = match table.look {
+fn looked(look: TableLook) -> &'static str {
+    match look {
         TableLook::Plain | TableLook::Wide => "list",
         TableLook::Trends => "list trends",
         TableLook::Events => "list occurrences",
         TableLook::Spans => "list shifts",
+    }
+}
+
+/// A table whose rows are each worked out on their own. `shell` gives the table's look,
+/// name and headings. `keys` says which rows there are, in order. `row` gives the cells of
+/// one. A row's cells are worked out and drawn again only when something they read changes.
+/// Use this for a table of many rows that each wait on something of their own, such as a
+/// fetch for each row: as one view, every row would be worked out again each time one of
+/// them changed.
+///
+/// `flashes` says whether a row flashes, as `Some` of a number. The row flashes when it is
+/// first drawn with `Some`, and again each time the number changes. Its cells changing does
+/// not start or stop a flash. A key given twice is drawn once.
+pub fn live_rows(
+    shell: Table,
+    keys: impl Fn() -> Vec<String> + Send + Sync + 'static,
+    row: impl Fn(&str) -> Option<Vec<Cell>> + Clone + Send + Sync + 'static,
+    flashes: impl Fn(&str) -> Option<u32> + Clone + Send + Sync + 'static,
+) -> impl IntoView {
+    let keys = move || {
+        let mut seen = std::collections::HashSet::new();
+        keys().into_iter().filter(|key| seen.insert(key.clone())).collect::<Vec<_>>()
     };
+    let columns: std::sync::Arc<Vec<String>> = std::sync::Arc::new(shell.head.iter().map(|head| names(&head.name)).collect());
+    let head = shell
+        .head
+        .into_iter()
+        .zip(columns.iter())
+        .map(|(head, name)| view! { <th scope="col" class=classes(&[name, if head.number { "num" } else { "" }]) title=head.title>{head.text}</th> })
+        .collect_view();
+    view! {
+        <table class=classes(&[looked(shell.look), &names(&shell.name)])>
+            <thead><tr>{head}</tr></thead>
+            <tbody>
+                <For
+                    each=keys
+                    key=|key| key.clone()
+                    children=move |key| {
+                        let (row, flashes, columns) = (row.clone(), flashes.clone(), columns.clone());
+                        let of = key.clone();
+                        let cells = Memo::new(move |_| row(&of));
+                        let flashing = Memo::new(move |_| flashes(&key));
+                        // The row itself is drawn again only to flash, so that its cells
+                        // changing does not cut a flash short.
+                        move || {
+                            let columns = columns.clone();
+                            let drawn = move || {
+                                let cells = cells.get().unwrap_or_default();
+                                cells.into_iter().enumerate().map(|(at, of)| cell(of, columns.get(at).map_or("", String::as_str))).collect_view()
+                            };
+                            view! { <tr use:flash=flashing.get().is_some()>{drawn}</tr> }
+                        }
+                    }
+                />
+            </tbody>
+        </table>
+    }
+}
+
+/// A table, of its first rows.
+fn rows(table: Table, shown: usize) -> AnyView {
+    let look = looked(table.look);
     // The rows are noted even when there are none, so that the first to come flashes.
     let changed = table.flash.as_ref().map(|key| flash::rows(&flash::on_page(key), table.keys.iter().cloned())).unwrap_or_default();
     if let (true, Some(empty)) = (table.rows.is_empty(), table.empty) {
@@ -215,7 +297,9 @@ fn rows(table: Table, shown: usize) -> AnyView {
         .zip(&columns)
         .map(|(head, name)| view! { <th scope="col" class=classes(&[name, if head.number { "num" } else { "" }]) title=head.title>{head.text}</th> })
         .collect_view();
-    let (current, keys) = (table.current, table.keys);
+    let (current, keys, faded) = (table.current, table.keys, table.faded);
+    let (picks, picked, pick_title) = (table.picks, table.picked, table.pick_title);
+    let headed = !columns.is_empty();
     let rows = table
         .rows
         .into_iter()
@@ -224,12 +308,24 @@ fn rows(table: Table, shown: usize) -> AnyView {
         .map(|(at, row)| {
             let flashes = keys.get(at).is_some_and(|(key, _)| changed.contains(key));
             let cells = row.into_iter().enumerate().map(|(column, of)| cell(of, columns.get(column).map_or("", String::as_str))).collect_view();
-            view! { <tr class=(current == Some(at)).then_some("now") use:flash=flashes>{cells}</tr> }
+            let pick = picks.get(at).cloned().flatten();
+            let class = match (current == Some(at), &pick, picked == Some(at)) {
+                (true, ..) => Some("now"),
+                (_, Some(_), true) => Some("pick picked"),
+                (_, Some(_), false) => Some("pick"),
+                _ => faded.contains(&at).then_some("quiet"),
+            };
+            let title = pick.as_ref().and(pick_title.clone());
+            // Only a row that can be picked listens for a click.
+            match pick {
+                Some(pick) => view! { <tr class=class title=title on:click=move |_| plugin::send(&pick.name, &pick.args) use:flash=flashes>{cells}</tr> }.into_any(),
+                None => view! { <tr class=class title=title use:flash=flashes>{cells}</tr> }.into_any(),
+            }
         })
         .collect_view();
     let drawn = view! {
         <table class=classes(&[look, &names(&table.name)])>
-            <thead><tr>{head}</tr></thead>
+            {headed.then(|| view! { <thead><tr>{head}</tr></thead> })}
             <tbody>{rows}</tbody>
         </table>
     };
@@ -316,7 +412,119 @@ fn chips(tabs: Vec<Tab>) -> AnyView {
     view! { <nav class="tabs">{chips}</nav> }.into_any()
 }
 
+fn rated(rate: Rate) -> &'static str {
+    match rate {
+        Rate::All => "all",
+        Rate::None => "rate-none",
+        Rate::Low => "rate-0",
+        Rate::Fair => "rate-80",
+        Rate::Good => "rate-90",
+        Rate::Full => "rate-100",
+    }
+}
+
+/// Tabs filled in the colour of each one's rate. A tab without a rate is for all of them.
+fn rates(tabs: Vec<Tab>) -> AnyView {
+    let tabs = tabs
+        .into_iter()
+        .map(|tab| {
+            let class = classes(&["tab", rated(tab.rate.unwrap_or(Rate::All)), if tab.current { "current" } else { "" }]);
+            let (count, said) = counted(tab.count, tab.said, tab.flash);
+            view! {
+                <a class=class title=tab.title href=Some(tab.href).filter(|href| safe_href(href)) aria-current=tab.current.then_some("page")>
+                    {tab.text}
+                    {count}
+                    {said}
+                </a>
+            }
+        })
+        .collect_view();
+    view! { <nav class="tabs">{tabs}</nav> }.into_any()
+}
+
+fn grid(grid: Grid) -> AnyView {
+    // A new row flashes in each of its cells too, because each has its own background.
+    let key = grid.flash.as_ref().map(|key| flash::on_page(key));
+    let new = key.as_ref().map(|key| flash::rows(key, grid.rows.iter().map(|row| (row.name.as_str(), 0)))).unwrap_or_default();
+    let changed = |row: &str, at: &str, cell: &GridCell| {
+        // A dot has no text, so it flashes when its title changes.
+        let says = if cell.text.trim().is_empty() { &cell.title } else { &cell.text };
+        key.as_ref().is_some_and(|key| flash::value(&format!("{key} {row} {at}"), says)) || new.contains(row)
+    };
+    let (current, dots) = (grid.current, grid.dots);
+    let head = grid
+        .head
+        .into_iter()
+        .enumerate()
+        .map(|(at, (text, href))| {
+            let class = (current == Some(at)).then_some("selected");
+            match href.filter(|href| safe_href(href)) {
+                Some(href) => view! { <th class=class><a href=href>{text}</a></th> }.into_any(),
+                None => view! { <th class=class>{text}</th> }.into_any(),
+            }
+        })
+        .collect_view();
+    let rows = grid
+        .rows
+        .into_iter()
+        .map(|row| {
+            let cells = row
+                .cells
+                .iter()
+                .enumerate()
+                .map(|(at, cell)| {
+                    let flashes = changed(&row.name, &at.to_string(), cell);
+                    let class = classes(&["cell", if dots { "dot" } else { "" }, rated(cell.rate), if current == Some(at) { "selected" } else { "" }]);
+                    match cell.href.clone().filter(|href| safe_href(href)) {
+                        Some(href) => view! { <td class=class use:flash=flashes><a href=href title=cell.title.clone()>{if dots { " ".to_string() } else { cell.text.clone() }}</a></td> }.into_any(),
+                        None => view! { <td class=class title=Some(cell.title.clone()).filter(|title| !title.is_empty()) use:flash=flashes>{cell.text.clone()}</td> }.into_any(),
+                    }
+                })
+                .collect_view();
+            let flashes = changed(&row.name, "total", &row.total);
+            let name = match row.href.filter(|href| safe_href(href)) {
+                Some(href) => view! { <a href=href>{row.name.clone()}</a> }.into_any(),
+                None => row.name.clone().into_any(),
+            };
+            view! {
+                <tr use:flash=new.contains(&row.name)>
+                    <th class="branch">{name}</th>
+                    {cells}
+                    <td class=classes(&["cell", "total", rated(row.total.rate)]) title=row.total.title use:flash=flashes>{row.total.text}</td>
+                </tr>
+            }
+        })
+        .collect_view();
+    view! {
+        <table class=if dots { "year month-grid" } else { "year" }>
+            <thead><tr><th></th>{head}<th>{grid.total}</th></tr></thead>
+            <tbody>{rows}</tbody>
+        </table>
+    }
+    .into_any()
+}
+
+fn days(days: Vec<Tab>, months: bool) -> AnyView {
+    let days = days
+        .into_iter()
+        .map(|day| {
+            let class = classes(&["day", if months { "month" } else { "" }, rated(day.rate.unwrap_or_default()), if day.current { "selected" } else { "" }]);
+            // The day shows how it went only by its colour, so it flashes when its title changes.
+            let changed = day.flash.as_ref().is_some_and(|key| flash::value(&flash::on_page(key), day.title.as_deref().unwrap_or_default()));
+            // One that goes nowhere is not a link.
+            match Some(day.href).filter(|href| !href.is_empty() && safe_href(href)) {
+                Some(href) => view! { <a class=class href=href title=day.title use:flash=changed>{day.text}</a> }.into_any(),
+                None => view! { <span class=class title=day.title use:flash=changed>{day.text}</span> }.into_any(),
+            }
+        })
+        .collect_view();
+    view! { <div class="days">{days}</div> }.into_any()
+}
+
 fn tabs(tabs: Vec<Tab>) -> AnyView {
+    if tabs.iter().any(|tab| tab.rate.is_some()) {
+        return rates(tabs);
+    }
     if tabs.iter().any(|tab| tab.state.is_some()) {
         return chips(tabs);
     }
@@ -444,6 +652,14 @@ fn node(node: Node) -> AnyView {
             view! { <span class=class title=why.clone()></span><span class="visually-hidden">{format!("{why}: ")}</span> }.into_any()
         }
         Node::Said { text, title, state } => view! { <span class=format!("said {}", going(state)) title=title>{text}</span> }.into_any(),
+        Node::Days(of) => days(of, false),
+        Node::Months(of) => days(of, true),
+        Node::Grid(of) => grid(of),
+        Node::Rate { text, rate, flash: key } => {
+            let changed = key.is_some_and(|key| flash::value(&flash::on_page(&key), &text));
+            view! { <span class=format!("badge {}", rated(rate)) use:flash=changed>{text}</span> }.into_any()
+        }
+        Node::Dots(dots) => dots.into_iter().map(dot).collect_view().into_any(),
         Node::Line(of) => view! { <div>{view(of)}</div> }.into_any(),
         Node::Fit(of) => view! { <span class="fit">{view(of)}</span> }.into_any(),
         Node::Section { name, of } => view! { <section class=names(&name)>{view(of)}</section> }.into_any(),
@@ -463,6 +679,7 @@ fn node(node: Node) -> AnyView {
         Node::Fetching(what) => ui::fetching(what),
         Node::Table(of) => table(of),
         Node::Bars { name, points, most } => ui::svg("spark", chart::bars(&name, &safe(points), most)).into_any(),
+        Node::Trend { name, points, labels } => ui::svg("chart", chart::line(&name, &safe(points), &labels)).into_any(),
         Node::Columns { name, points, labels } => ui::svg("chart", chart::columns(&name, &safe(points), &labels)).into_any(),
         Node::Fold(of) => fold(of),
         Node::Steps { title, before, after } => {

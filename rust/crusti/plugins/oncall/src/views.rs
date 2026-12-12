@@ -244,6 +244,7 @@ fn chip(list: &List, current: bool) -> Tab {
         title: Some(format!("{}: {}", list.name, list.why)),
         said: Some(list.why.into()),
         flash: Some(format!("oncall/tasks {}", list.key)),
+        ..Tab::default()
     }
 }
 
