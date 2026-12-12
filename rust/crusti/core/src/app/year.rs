@@ -72,7 +72,7 @@ pub fn year_page(year: i32) -> AnyView {
         };
         page.push(ui::year_tabs(year, &rows, None));
         page.extend(problems);
-        page.extend(ui::by_week(&weeks, ""));
+        page.extend(ui::by_week(&weeks, "", year, rows.iter().fold(model::Tally::default(), |all, row| all + row.total).rate()));
         page.push(Node::Heading { text: "By branch and month".into(), tone: Tone::Plain });
         page.push(Node::note("How many of the commits that CI ran on fully passed, by branch and month. A branch links to how it went over the year, and a month to the branch in it."));
         page.push(Node::Grid(grid));
@@ -175,7 +175,7 @@ pub fn branch_year_page(year: i32, branch: String) -> AnyView {
         let scale = |most: f64| format!("The bars share a scale, up to {}, and darker ones are higher.", percent(Some(most)));
         page.push(ui::headline(row.total, false));
         page.push(month_strip(&keys, row));
-        page.extend(ui::by_week(&weeks, &branch));
+        page.extend(ui::by_week(&weeks, &branch, year, row.total.rate()));
         page.push(Node::Heading { text: "Workflows".into(), tone: Tone::Plain });
         page.push(Node::note(format!("How many runs of each workflow failed or were cancelled, over the year and by week. {}", scale(workflow_max))));
         page.push(Node::Table(workflows));
@@ -194,10 +194,13 @@ pub fn branch_year_page(year: i32, branch: String) -> AnyView {
 
 /// The months of a branch, to go to, coloured as the days are.
 fn month_strip(keys: &[String], row: &model::YearRow) -> Node {
+    // Read here, so that a page left open into the next month says so.
+    let today = super::day();
     let months = keys.iter().zip(&row.months).map(|(key, tally)| Tab {
         text: month_name(key).to_string(),
         href: tally.map(|_| month_href(key, None, &row.branch)).unwrap_or_default(),
-        title: Some(Tally::describe(*tally, key)),
+        // This month is not over yet.
+        title: Some(Tally::describe_so_far(*tally, key, today.get(..7) == Some(key.as_str()))),
         rate: Some(Rate::of(tally.and_then(|t| t.rate()))),
         flash: Some(format!("strip {key}")),
         ..Tab::default()

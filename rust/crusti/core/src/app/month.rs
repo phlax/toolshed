@@ -221,7 +221,12 @@ fn branch_page(shape: Shape, of: &Of) -> AnyView {
             // Which of the failed runs are listed, which choosing a workflow or a job sets.
             let filter = Filter::from_url();
             filter.takes_picks();
-            let by_day = day.is_none().then(|| of.live(|of, report| ui::by_day(&of.month, &of.branch, of.link(), &|date| of.tally_on(report, date))));
+            let by_day = day.is_none().then(|| {
+                of.live(|of, report| {
+                    let rate = report.tally(Some(&of.branch), None).rate();
+                    ui::by_day(&of.month, &of.branch, of.link(), &|date| of.tally_on(report, date), rate)
+                })
+            });
             let workflows = {
                 let of = of.clone();
                 move || (of.report)().as_ref().and_then(|report| report.branches.get(&of.branch)).map(|data| model::workflow_rows(&data.workflows_on(of.day()))).unwrap_or_default()
@@ -330,10 +335,12 @@ fn all_branches(of: &Of, ran: bool) -> AnyView {
         let tally_of = |date: &str| report.tally(None, Some(date));
         let names = report.branch_names();
         let dates = model::days_of(month);
+        // Read here, so that a page left open into the next day says so.
+        let today = super::day();
         let cell = |name: &str, date: &str| {
             let on = Some(report.tally(Some(name), Some(date))).filter(|t| t.with_ci > 0);
             // A dot has no text, so its title says how many commits there were.
-            let title = Tally::describe(on, &format!("{name}, {date}"));
+            let title = Tally::describe_day(on, &format!("{name}, {date}"), date, &today);
             GridCell { text: String::new(), title, href: on.map(|_| link(month, Some(date), name)), rate: Rate::of(on.and_then(|t| t.rate())) }
         };
         let grid = Grid {
@@ -357,7 +364,7 @@ fn all_branches(of: &Of, ran: bool) -> AnyView {
         };
         let mut page = vec![ui::headline(report.tally(None, day), true), ui::day_strip(month, day, "", link, &tally_of)];
         if day.is_none() {
-            page.extend(ui::by_day(month, "", link, &tally_of));
+            page.extend(ui::by_day(month, "", link, &tally_of, report.tally(None, None).rate()));
         }
         page.push(Node::note("How each branch went on each day. A branch links to it in the month, and a day to the branch on it."));
         page.push(Node::Grid(grid));
