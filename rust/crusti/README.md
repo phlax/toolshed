@@ -162,7 +162,7 @@ A plugin does not draw. It returns a `crusti::view::View`, which is plain data n
 
 ### Plugins built on their own
 
-A plugin can be built on its own, as a wasm file, and loaded as the site starts, without the first page waiting for it. It is built against `crusti-sdk` only, so it carries no UI framework, and it talks to the core over a small ABI (`crusti_sdk::abi`, version 0.0.5): JSON in and out of the plugin's memory. A plugin lists the ABI versions it works with, and the core loads it only if one is compatible with its own. JUnit, EngFlow and on-call are built this way: `plugins.sh` builds each to `plugin-<name>-<hash>.wasm` beside the site, named for its contents as the site's own files are, and lists them in the page (`<meta name="crusti-plugins">`), ordered so each comes after the plugins it needs or wants. Trunk runs that after it builds the site.
+A plugin can be built on its own, as a wasm file, and loaded as the site starts, without the first page waiting for it. It is built against `crusti-sdk` only, so it carries no UI framework, and it talks to the core over a small ABI (`crusti_sdk::abi`, version 0.0.6): JSON in and out of the plugin's memory. A plugin lists the ABI versions it works with, and the core loads it only if one is compatible with its own. JUnit, EngFlow and on-call are built this way: `plugins.sh` builds each to `plugin-<name>-<hash>.wasm` beside the site, named for its contents as the site's own files are, and lists them in the page (`<meta name="crusti-plugins">`), ordered so each comes after the plugins it needs or wants. Trunk runs that after it builds the site.
 
 Such a plugin can:
 
@@ -172,7 +172,7 @@ Such a plugin can:
 - **Have a section of the site.** Its manifest names the section, and the core asks it for each page under `#/<name>/…`. It can show something in the header of every page too (`crusti/header`).
 - **Read what the core has** (`crusti_sdk::core`): the report of a month, the months that have reports, and the time to the minute. Whatever read the time is asked again each minute.
 - **Keep state in the browser** (`crusti_sdk::store`), under the keys its manifest lists. The core stores each key as `<prefix>.<plugin>.<key>`, so a plugin cannot read or write another plugin's keys. It is given what is kept as data, again when it changes in this tab or another.
-- **Take messages.** Its manifest lists them in `takes`. A link in its view can carry an `Action` named for the plugin, and the core asks the plugin a request of that name when the reader follows the link. Only the core sends a message: no other plugin can.
+- **Take messages.** Its manifest lists them in `takes`. A link, a row that can be picked, a control (`Filters`) or a paging line (`More`) in its view can carry an `Action` named for the plugin, and the core asks the plugin a request of that name when the reader uses it. Only the core sends a message: no other plugin can.
 
 The core keeps each answer with the data it was worked out from, and asks again only when that data changes or a plugin arrives or stops.
 
@@ -180,7 +180,7 @@ A site loads the plugins its `config.json` lists (`"plugins": [...]`), or else a
 
 ### Messages and state
 
-A view can also be acted on. A link can carry an `Action`: a message with a name and JSON arguments, which the core sends to the plugin when the reader follows the link. A plugin keeps state in the browser through the core, not directly: it lists the keys it keeps, reads and writes them through the store, and is sent a message when another tab changes one. A view that reads what is kept is asked for again when it changes. On-call's task lists use both, to note which pull requests' changes have been looked at.
+A view can also be acted on. A link, a row that can be picked, a control and a paging line can each carry an `Action`: a message with a name and JSON arguments, which the core sends to the plugin when the reader uses it. A control and a paging line add what was chosen to the arguments, as `value`. A control shows what the view says is chosen, so the plugin writes the choice to what it keeps and gives it back in its next view. A plugin keeps state in the browser through the core, not directly: it lists the keys it keeps, reads and writes them through the store, and is sent a message when another tab changes one. A view that reads what is kept is asked for again when it changes. On-call's task lists use both, to note which pull requests' changes have been looked at.
 
 ## oncall
 

@@ -4,7 +4,7 @@ use super::ui;
 use crate::chart::{self, Point};
 use super::flash::{self, flash};
 use super::plugin;
-use crate::view::{Cell, Dot, Fold, Grid, GridCell, Icon, Link, LinkLook, Marked, Node, Rate, State, Status, Tab, Table, TableLook, Tone, View, Week, Went, When, data_href, safe_href};
+use crate::view::{Action, Cell, Control, Dot, Fold, Grid, GridCell, Icon, Link, LinkLook, Marked, Node, Rate, State, Status, Tab, Table, TableLook, Tone, View, Week, Went, When, data_href, safe_href};
 use leptos::prelude::*;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
@@ -214,7 +214,75 @@ fn table(table: Table) -> AnyView {
     let Some(key) = table.paged.clone() else { return rows(table, usize::MAX) };
     let (count, shown) = (table.rows.len(), RwSignal::from(shown(&key)));
     // The buttons are there while there are more rows to show.
-    (move || view! { {rows(table.clone(), shown.get())} {(count > shown.get()).then(|| ui::more(shown, count))} }).into_any()
+    (move || view! { {rows(table.clone(), shown.get())} {(count > shown.get()).then(|| more(shown.get(), count, ui::PAGE, move |to| shown.set(to.unwrap_or(usize::MAX))))} }).into_any()
+}
+
+/// How many of a list are shown, and buttons to show more of them. `show` takes how many to
+/// show, or `None` for all of them, however many there come to be.
+fn more(shown: usize, count: usize, step: usize, show: impl Fn(Option<usize>) + Clone + 'static) -> AnyView {
+    let showing = shown.min(count);
+    let left = count - showing;
+    // A step of none would be a button that does nothing.
+    let step = step.max(1);
+    let all = show.clone();
+    view! {
+        <p class="more">
+            <span class="muted">{format!("{showing} of {count}")}</span>
+            {(left > 0).then(|| view! {
+                <button on:click=move |_| show(Some(showing.saturating_add(step).min(count)))>{format!("{} more", left.min(step))}</button>
+                <button on:click=move |_| all(None)>"All"</button>
+            })}
+        </p>
+    }
+    .into_any()
+}
+
+/// Sends an action with what was chosen added to its arguments, as `value`.
+fn send_with(act: &Action, value: serde_json::Value) {
+    let mut args = act.args.clone();
+    if args.is_null() {
+        args = serde_json::json!({});
+    }
+    if let Some(args) = args.as_object_mut() {
+        args.insert("value".into(), value);
+    }
+    plugin::send(&act.name, &args);
+}
+
+fn filters(controls: Vec<Control>, query: String) -> AnyView {
+    let controls = controls
+        .into_iter()
+        .map(|control| match control {
+            Control::Choice { label, options, chosen, act } => {
+                let listed = options.into_iter().map(|(value, label)| view! { <option selected=value == chosen value=value>{label}</option> }).collect_view();
+                // A list that sends nothing cannot be used.
+                let unused = act.is_none();
+                let was = chosen.clone();
+                let choose = move |ev: leptos::ev::Targeted<leptos::ev::Event, web_sys::HtmlSelectElement>| {
+                    let value = ev.target().value();
+                    // The list goes back to what is chosen. If the message changes that, the
+                    // view comes again with the new choice. If it changes nothing, the list
+                    // does not show a choice that was not taken.
+                    ev.target().set_value(&was);
+                    if let Some(act) = &act {
+                        send_with(act, value.into());
+                    }
+                };
+                view! { <select aria-label=label disabled=unused prop:value=chosen.clone() on:change:target=choose>{listed}</select> }.into_any()
+            }
+            Control::Button { text, title, act, chosen, hidden } => {
+                let class = classes(&[if chosen { "chosen" } else { "" }, if hidden { "hidden" } else { "" }]);
+                let act_less = act.is_none();
+                let press = move |_| {
+                    if let Some(act) = act.as_ref().filter(|_| !hidden) {
+                        plugin::send(&act.name, &act.args);
+                    }
+                };
+                view! { <button class=class title=Some(title).filter(|title| !title.is_empty()) disabled=act_less on:click=press>{text}</button> }.into_any()
+            }
+        })
+        .collect_view();
+    view! { <div class="filters" data-filtered=query>{controls}</div> }.into_any()
 }
 
 fn looked(look: TableLook) -> &'static str {
@@ -660,6 +728,13 @@ fn node(node: Node) -> AnyView {
             view! { <span class=format!("badge {}", rated(rate)) use:flash=changed>{text}</span> }.into_any()
         }
         Node::Dots(dots) => dots.into_iter().map(dot).collect_view().into_any(),
+        Node::Filters { controls, query } => filters(controls, query),
+        // Without an action the buttons would do nothing, so all is said to be shown.
+        Node::More { shown, of, step, act } => more(if act.is_none() { of } else { shown }, of, step, move |to| {
+            if let Some(act) = &act {
+                send_with(act, to.map_or(serde_json::Value::Null, Into::into));
+            }
+        }),
         Node::Line(of) => view! { <div>{view(of)}</div> }.into_any(),
         Node::Fit(of) => view! { <span class="fit">{view(of)}</span> }.into_any(),
         Node::Section { name, of } => view! { <section class=names(&name)>{view(of)}</section> }.into_any(),

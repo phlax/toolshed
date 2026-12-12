@@ -6,9 +6,12 @@
 //!
 //! Nothing here touches the browser, so a plugin's views are tested natively.
 //!
-//! A view is not only read. A link can carry an `Action`: a message the core sends to the
-//! plugin when the reader follows the link. The plugin answers by changing what it keeps
-//! (`app::store`), and the core then asks it for its view again.
+//! A view is not only read. A link, a row of a table that can be picked, a control of a row
+//! of filters (`Node::Filters`) and the paging line of a list (`Node::More`) can each carry
+//! an `Action`: a message the core sends to the plugin when the reader uses it. A control and
+//! a paging line add what was chosen to the message's arguments, as `value`. The plugin
+//! answers by changing what it keeps (`app::store`), and the core then asks it for its view
+//! again.
 //!
 //! Links are only made to `https://`, to somewhere on the site (`safe_href`), or to the site's
 //! own data, wherever its configuration says that is. Numbers
@@ -78,8 +81,8 @@ pub enum State {
     Quiet,
 }
 
-/// A message to a plugin. The core sends it when the reader does what carries it, such as
-/// following a link. `name` starts with a plugin's name and a `/`, and the core sends it to
+/// A message to a plugin. The core sends it when the reader does what carries it: follows a
+/// link, picks a row, or uses a control or a paging line. `name` starts with a plugin's name and a `/`, and the core sends it to
 /// that plugin, as a request of that name. A plugin's view keeps only the actions named for
 /// that plugin (`own`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,6 +185,46 @@ pub enum Went {
     Other,
     /// It did not run. The dot is drawn as an outline.
     None,
+}
+
+/// One control in a row of filters. Using it sends its action. The core adds what was chosen
+/// to the action's arguments, as `value`, if the arguments are an object or null. A control
+/// with no action is drawn disabled.
+///
+/// A control shows what the view says is chosen. A plugin that takes a control's message
+/// writes the choice to what it keeps, which has the core ask for its views again, and gives
+/// the choice back in the view. Until it does, the control stays as it was.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Control {
+    /// A list to choose one from. `options` are each a value and its label. Choosing one
+    /// sends the action with the option's value as `value`.
+    Choice {
+        /// What the list chooses, for screen readers.
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        options: Vec<(String, String)>,
+        /// The value of the option that is chosen now.
+        #[serde(default)]
+        chosen: String,
+        #[serde(default)]
+        act: Option<Action>,
+    },
+    /// A button. Pressing it sends the action as it is.
+    Button {
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        act: Option<Action>,
+        /// Drawn as one thing that is chosen, which pressing clears.
+        #[serde(default)]
+        chosen: bool,
+        /// Keeps its place in the row, and is not shown or pressed.
+        #[serde(default)]
+        hidden: bool,
+    },
 }
 
 /// A small square for one of a row of things, such as a workflow's latest run on a commit.
@@ -556,6 +599,30 @@ pub enum Node {
     },
     /// A row of small squares, each coloured by how something went.
     Dots(Vec<Dot>),
+    /// A row of controls that filter what is under them. `query` is what they are set to, as
+    /// the query of the page's URL, and is put on the row as `data-filtered`.
+    Filters {
+        #[serde(default)]
+        controls: Vec<Control>,
+        #[serde(default)]
+        query: String,
+    },
+    /// How many of a list are shown, with buttons to show more. A button sends the action
+    /// with the number to show as `value`: `step` more, or null for all of them. All means
+    /// all there come to be, so a list showing all still does when more arrive. `shown` may
+    /// be more than `of`. There are no
+    /// buttons when all are shown, or when there is no action: the line then says that all
+    /// are shown. A `step` of 0 is taken as 1.
+    More {
+        #[serde(default)]
+        shown: usize,
+        #[serde(default)]
+        of: usize,
+        #[serde(default)]
+        step: usize,
+        #[serde(default)]
+        act: Option<Action>,
+    },
     /// A line of its own, inside a table cell or a paragraph.
     Line(View),
     /// Things side by side on one line. If there is no room the first is cut short and the
@@ -646,8 +713,8 @@ pub enum Node {
     Calendar(Vec<Week>),
 }
 
-/// Leaves a view with only what is the plugin's own: an action is taken off a link, unless
-/// its name starts with the plugin's name and a `/`. The core does this to every view of a
+/// Leaves a view with only what is the plugin's own: an action is taken off a link, a row, a
+/// control or a paging line, unless its name starts with the plugin's name and a `/`. The core does this to every view of a
 /// plugin, so that it cannot send another plugin's messages.
 pub fn own(view: &mut View, plugin: &str) {
     let named = |name: &str| name.strip_prefix(plugin).is_some_and(|rest| rest.starts_with('/'));
@@ -663,6 +730,13 @@ pub fn own(view: &mut View, plugin: &str) {
                     if let Cell::Of(of) | Cell::Head(of) | Cell::Said { of, .. } = cell {
                         own(of, plugin);
                     }
+                }
+            }
+            Node::More { act, .. } => *act = act.take().filter(|act| named(&act.name)),
+            Node::Filters { controls, .. } => {
+                for control in controls {
+                    let (Control::Choice { act, .. } | Control::Button { act, .. }) = control;
+                    *act = act.take().filter(|act| named(&act.name));
                 }
             }
             Node::Fold(fold) => fold.items.iter_mut().for_each(|item| own(&mut item.head, plugin)),
@@ -719,6 +793,32 @@ mod tests {
         assert!(matches!(&table.rows[0][1], Cell::Head(of) if acts(&of[0])));
         let Node::Fold(fold) = &view[7] else { panic!() };
         assert!(!acts(&fold.items[0].head[0]));
+    }
+
+    #[test]
+    fn controls_keep_only_the_actions_of_their_plugin() {
+        let act = |name: &str| Some(Action { name: name.into(), args: serde_json::Value::Null });
+        let choice = |name: &str| Control::Choice { label: "Job".into(), options: vec![("a".into(), "A".into())], chosen: "a".into(), act: act(name) };
+        let button = |name: &str| Control::Button { text: "Clear".into(), title: String::new(), act: act(name), chosen: false, hidden: true };
+        let more = |name: &str| Node::More { shown: 25, of: 60, step: 25, act: act(name) };
+        let mut view = vec![Node::Filters { controls: vec![choice("junit/set"), choice("crusti/commits"), button("oncall/set"), button("junit/clear")], query: "?job=a".into() }, more("junit/more"), more("crusti/failures")];
+        let whole = view.clone();
+        let json = serde_json::to_string(&view).unwrap();
+        assert_eq!(serde_json::from_str::<View>(&json).unwrap(), view);
+        own(&mut view, "junit");
+        let Node::Filters { controls, .. } = &view[0] else { panic!() };
+        let acts: Vec<bool> = controls.iter().map(|control| matches!(control, Control::Choice { act: Some(_), .. } | Control::Button { act: Some(_), .. })).collect();
+        // The controls stay, without what they would send.
+        assert_eq!(acts, [true, false, false, true]);
+        assert_eq!(view[1], whole[1]);
+        assert_eq!(view[2], Node::More { shown: 25, of: 60, step: 25, act: None });
+    }
+
+    #[test]
+    fn a_control_with_fields_missing_is_still_read() {
+        let view: View = serde_json::from_str(r#"[{"More":{"shown":5,"of":9}},{"Filters":{}},{"Filters":{"controls":[{"Choice":{}},{"Button":{}}]}}]"#).unwrap();
+        assert_eq!(view[0], Node::More { shown: 5, of: 9, step: 0, act: None });
+        assert_eq!(view[1], Node::Filters { controls: Vec::new(), query: String::new() });
     }
 
     #[test]

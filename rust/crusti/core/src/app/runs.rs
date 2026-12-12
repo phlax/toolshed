@@ -10,7 +10,7 @@ use super::ui::{self, PAGE};
 use crate::model::{self, Commit, Failure, Links, when};
 use crate::route;
 use crate::slot;
-use crate::view::{Cell, Dot, Head, Link, Node, Table, View, Went};
+use crate::view::{Action, Cell, Control, Dot, Head, Link, Node, Table, View, Went};
 use leptos::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -61,6 +61,13 @@ impl CommitFilter {
         self.sha.with(|sha| sha.as_ref().is_none_or(|sha| commit.sha.starts_with(sha)))
             && model::status_matches(commit, &self.status.get(), self.workflow.get().as_deref())
     }
+}
+
+/// The message a control of the commits sends: `set` says what to set, to `value`.
+const SET: &str = "crusti/commits";
+
+fn set(what: &str) -> Option<Action> {
+    Some(Action { name: SET.into(), args: serde_json::json!({ "set": what }) })
 }
 
 fn went(outcome: &str) -> Went {
@@ -136,44 +143,43 @@ pub fn runs_table(links: &Links, history: &[Commit], failures: &[Failure], month
     let columns = plugin::columns();
     let of = Arc::new(Commits { months: months.to_vec(), branch: branch.to_string(), today: super::today()[..10].to_string() });
 
-    let workflow_options = ui::named(&workflows, &filter.workflow.get_untracked().unwrap_or_default());
-    let statuses = ui::options(
-        &[("", "All commits"), ("bad", "Not green"), ("good", "Green")].map(|(v, l)| (v.to_string(), l.to_string())),
-        &filter.status.get_untracked(),
-    );
-    let controls = view! {
-        <div class="filters" data-filtered=move || route::with_query("", &filter.pairs())>
-            <select
-                aria-label="How the commits went"
-                prop:value=move || filter.status.get()
-                on:change:target=move |ev| {
-                    filter.status.set(ev.target().value());
-                    filter.shown.set(PAGE);
-                }
-            >
-                {statuses}
-            </select>
-            <select
-                aria-label="Workflow"
-                prop:value=move || filter.workflow.get().unwrap_or_default()
-                on:change:target=move |ev| {
-                    let value = ev.target().value();
-                    filter.workflow.set((!value.is_empty()).then_some(value));
-                    filter.shown.set(PAGE);
-                }
-            >
-                <option value="">"Any workflow"</option>
-                {workflow_options}
-            </select>
-            {move || filter.sha.get().map(|sha| {
+    // The controls are a view. Each sends a message, which changes the filter here, and
+    // whatever reads the filter is drawn again.
+    plugin::handle(SET, move |args| {
+        let value = args.get("value");
+        let chosen = value.and_then(|value| value.as_str()).unwrap_or_default().to_string();
+        match args.get("set").and_then(|set| set.as_str()) {
+            Some("status") => {
+                filter.status.set(chosen);
+                filter.shown.set(PAGE);
+            }
+            Some("workflow") => {
+                filter.workflow.set(Some(chosen).filter(|workflow| !workflow.is_empty()));
+                filter.shown.set(PAGE);
+            }
+            Some("all") => filter.sha.set(None),
+            Some("shown") => {
+                // No number is all of them, however many there come to be.
+                filter.shown.set(value.and_then(|value| value.as_u64()).map_or(usize::MAX, |shown| shown as usize));
+            }
+            _ => {}
+        }
+    });
+    let controls = {
+        let workflows = workflows.clone();
+        move || {
+            let statuses = [("", "All commits"), ("bad", "Not green"), ("good", "Green")].map(|(value, label)| (value.to_string(), label.to_string()));
+            let named = std::iter::once((String::new(), "Any workflow".to_string())).chain(workflows.iter().map(|name| (name.clone(), name.clone())));
+            let mut controls = vec![
+                Control::Choice { label: "How the commits went".into(), options: statuses.into(), chosen: filter.status.get(), act: set("status") },
+                Control::Choice { label: "Workflow".into(), options: named.collect(), chosen: filter.workflow.get().unwrap_or_default(), act: set("workflow") },
+            ];
+            if let Some(sha) = filter.sha.get() {
                 let short: String = sha.chars().take(7).collect();
-                view! {
-                    <button class="chosen" title="Show all the commits" on:click=move |_| filter.sha.set(None)>
-                        {format!("Commit {short} ✕")}
-                    </button>
-                }
-            })}
-        </div>
+                controls.push(Control::Button { text: format!("Commit {short} ✕"), title: "Show all the commits".into(), act: set("all"), chosen: true, hidden: false });
+            }
+            vec![Node::Filters { controls, query: route::with_query("", &filter.pairs()) }]
+        }
     };
 
     let links = links.clone();
@@ -251,9 +257,9 @@ pub fn runs_table(links: &Links, history: &[Commit], failures: &[Failure], month
     };
     view! {
         <p class="note">{note}</p>
-        {controls}
+        {render::live(controls)}
         {listed}
-        {move || ui::more(filter.shown, matching.get())}
+        {render::live(move || vec![Node::More { shown: filter.shown.get(), of: matching.get(), step: PAGE, act: set("shown") }])}
     }
     .into_any()
 }
