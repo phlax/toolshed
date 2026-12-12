@@ -59,6 +59,23 @@ The header colours "on-call" by the worst of the lists of what is to be done, as
 shows them, and red if something is permafailing on `main`; failures that are not
 permafailing, or not all known, play no part. It has no colour while the lists are loading.
 
+## Preloading
+
+The page starts fetching what the site needs while the site's own wasm is still downloading.
+A small script in `index.html` fetches `config.json`, the shipped plugins (compiled as they
+arrive) and the data every page needs. The core uses each result once, and fetches as before
+if one is missing, failed or more than 30 seconds old. A plugin gets 30 seconds in all.
+
+The data to preload is listed in the page. `<meta name="crusti-preload">` has the core's: the
+manifest, the badges and this month's report, plus the year's other months on the home page.
+`<meta name="crusti-preload-plugins">` has the plugins'. `plugins.sh` writes it from each
+plugin's manifest, where `preload` lists the kinds of data every page needs (`<kind>`, or
+`<kind>@last` for last month's file). Files of other months are fetched only if the
+manifest lists them.
+
+A site whose `config.json` has its own `plugins` list preloads no plugins and no plugin data.
+Those load as before, once the site has started.
+
 ## Configuration
 
 A site is what is released (the core and the plugins beside it) and a `config.json` beside
@@ -141,7 +158,7 @@ A plugin does not draw. It returns a `crusti::view::View`, which is plain data n
 
 ### Plugins built on their own
 
-A plugin can be built on its own, as a wasm file, and loaded as the site starts, without the first page waiting for it. It is built against `crusti-sdk` only, so it carries no UI framework, and it talks to the core over a small ABI (`crusti_sdk::abi`, version 0.0.4): JSON in and out of the plugin's memory. A plugin lists the ABI versions it works with, and the core loads it only if one is compatible with its own. JUnit, EngFlow and on-call are built this way: `plugins.sh` builds each to `plugin-<name>-<hash>.wasm` beside the site, named for its contents as the site's own files are, and lists them in the page (`<meta name="crusti-plugins">`). Trunk runs that after it builds the site.
+A plugin can be built on its own, as a wasm file, and loaded as the site starts, without the first page waiting for it. It is built against `crusti-sdk` only, so it carries no UI framework, and it talks to the core over a small ABI (`crusti_sdk::abi`, version 0.0.4): JSON in and out of the plugin's memory. A plugin lists the ABI versions it works with, and the core loads it only if one is compatible with its own. JUnit, EngFlow and on-call are built this way: `plugins.sh` builds each to `plugin-<name>-<hash>.wasm` beside the site, named for its contents as the site's own files are, and lists them in the page (`<meta name="crusti-plugins">`), ordered so each comes after the plugins it needs or wants. Trunk runs that after it builds the site.
 
 Such a plugin can:
 
@@ -230,7 +247,8 @@ python3 -m http.server -d "$SITE" 8000          # then http://localhost:8000/ci/
 ```
 
 `trunk serve` serves the site alone, for working on the pages; it finds the data at `../`
-unless a `config.json` says otherwise. `look.sh` needs `google-chrome`, `yq` and `jq`.
+unless a `config.json` says otherwise. `look.sh` needs `google-chrome`, `yq` and `jq`. The build
+needs `node` (18 or later): `plugins.sh` uses it to read the plugins' manifests.
 
 ## Preview and release
 
