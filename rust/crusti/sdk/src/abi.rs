@@ -158,6 +158,14 @@ pub struct Manifest {
     pub takes: Vec<String>,
     /// The kinds of data it reads.
     pub data: Vec<Data>,
+    /// The data that every page needs. The site's build reads this list and has the page
+    /// fetch each entry while it loads. An entry is a kind of the plugin's own data, or
+    /// `crusti/reports` if the plugin reads the reports. It means the file of a one-file
+    /// kind, or this month's file of a kind that is a directory of months. `<kind>@last`
+    /// means last month's file. Only a directory kind with one file per month (`<at><month>.json`)
+    /// can be listed this way. The core ignores this list, so adding it did not change the ABI
+    /// version.
+    pub preload: Vec<String>,
     /// What it reads of what the core has (`core`), by kind.
     pub reads: Vec<String>,
     /// The keys of what it keeps in the browser (`store`). The keys are the plugin's own.
@@ -239,6 +247,9 @@ pub struct Plugin {
     /// The kinds of data it reads, each with where it is under the site's data: a directory
     /// that ends with a `/`, or one file without its `.json`.
     pub data: &'static [(&'static str, &'static str)],
+    /// The data that every page needs, which the page fetches while it loads. Each entry is
+    /// a kind, or `<kind>@last` for last month's file (see `Manifest::preload`).
+    pub preload: &'static [&'static str],
     /// What it reads of what the core has (`core`), by kind.
     pub reads: &'static [&'static str],
     /// The keys of what it keeps in the browser (`store`).
@@ -252,7 +263,7 @@ pub struct Plugin {
 impl Plugin {
     /// A plugin with a name and nothing else, to fill in.
     pub const fn named(name: &'static str) -> Plugin {
-        Plugin { name, needs: &[], wants: &[], answers: &[], takes: &[], data: &[], reads: &[], keeps: &[], section: None, column: None }
+        Plugin { name, needs: &[], wants: &[], answers: &[], takes: &[], data: &[], preload: &[], reads: &[], keeps: &[], section: None, column: None }
     }
 
     pub fn manifest(&self) -> Manifest {
@@ -265,6 +276,7 @@ impl Plugin {
             answers: self.answers.iter().map(|(name, _)| name.to_string()).collect(),
             takes: self.takes.iter().map(|(name, _)| name.to_string()).collect(),
             data: self.data.iter().map(|(kind, at)| Data { kind: kind.to_string(), at: at.to_string() }).collect(),
+            preload: names(self.preload),
             reads: names(self.reads),
             keeps: names(self.keeps),
             section: self.section.map(|(name, rest)| Section { name: name.into(), rest }),

@@ -7,6 +7,83 @@
   <title>Envoy CI</title>
   <!-- The plugins to load that are built on their own. `plugins.sh` fills this in. -->
   <meta name="crusti-plugins" content="">
+  <!-- Data to fetch while the page loads, as paths under the site's data. The first list is
+       the core's. `plugins.sh` fills in the second from the plugins' manifests. `{month}`
+       is this month and `{last}` is last month. `{months}` is this month, or every month of
+       this year on the home page. The badges are those of `main`: a page of another branch
+       does not use them, and the site fetches its own. -->
+  <meta name="crusti-preload" content="manifest.json stats/badge/main/status.json stats/badge/main/week.json stats/badge/main/month.json stats/month/{months}.json">
+  <meta name="crusti-preload-plugins" content="">
+  <!-- Starts fetching the configuration, the plugins and that data right away, instead of
+       waiting for the site's own wasm to download and start. The site uses each result if
+       it is here (`app::files`), and fetches it itself otherwise. -->
+  <script>
+    (function () {
+      var listed = function (name) {
+        var meta = document.querySelector('meta[name="' + name + '"]');
+        return ((meta && meta.content) || "").split(/\s+/).filter(Boolean);
+      };
+      // A failed fetch is not reported here. The site fetches it again and reports that.
+      var quiet = function (fetching) { fetching.catch(function () {}); return fetching; };
+      var all = window.crustiPreloaded = { at: Date.now(), modules: {}, data: {} };
+      // The text, or null if there is no `config.json`. Any other failure rejects, and the
+      // site then fetches the file itself. The preloads below go ahead with the defaults.
+      all.config = quiet(fetch("config.json", { cache: "no-cache" }).then(function (got) {
+        if (got.ok) return got.text();
+        if (got.status === 403 || got.status === 404) return null;
+        throw new Error("config.json: " + got.status);
+      }));
+      // Registered first on this promise, so it has run by the time the site reads the result.
+      var start = function (text) {
+        // The site has started without this, so it fetches what it needs itself.
+        if (all.started) return;
+        var config = null;
+        try { config = JSON.parse(text); } catch (e) {}
+        config = config && typeof config === "object" ? config : {};
+        // The shipped plugins and their data are preloaded only when the configuration has
+        // no plugin list of its own.
+        var shipped = config.plugins === undefined || config.plugins === null;
+        if (shipped && WebAssembly.compileStreaming) {
+          listed("crusti-plugins").forEach(function (file) {
+            // Given up after 30 seconds, so a fetch that never answers does not hold the site up.
+            var stop = new AbortController(), timer = setTimeout(function () { stop.abort(); }, 30000);
+            var compiling = WebAssembly.compileStreaming(fetch(file, { signal: stop.signal }));
+            var done = function () { clearTimeout(timer); };
+            compiling.then(done, done);
+            all.modules[file] = quiet(compiling);
+          });
+        }
+        var data = typeof config.data === "string" ? config.data.trim() : "";
+        var root = data ? data.replace(/\/?$/, "/") : "../";
+        var now = new Date().toISOString(), month = now.slice(0, 7), others = [];
+        var last = new Date(Date.UTC(+month.slice(0, 4), +month.slice(5) - 2, 1)).toISOString().slice(0, 7);
+        var home = !location.hash || location.hash === "#/";
+        for (var m = 1; home && m < +month.slice(5); m++) others.push(now.slice(0, 5) + (m < 10 ? "0" : "") + m);
+        var get = function (path, priority) {
+          if (!all.data[root + path]) all.data[root + path] = quiet(fetch(root + path, { cache: "no-cache", priority: priority || "auto" }));
+          return all.data[root + path];
+        };
+        // Files that are always there, and this month's, are fetched right away. Files of
+        // other months are fetched only if the manifest lists them.
+        var later = [];
+        listed("crusti-preload").concat(shipped ? listed("crusti-preload-plugins") : []).forEach(function (path) {
+          if (path.indexOf("{last}") >= 0) return later.push(path.replace("{last}", last));
+          get(path.replace("{months}", month).replace("{month}", month));
+          if (path.indexOf("{months}") >= 0) others.forEach(function (of) { later.push(path.replace("{months}", of)); });
+        });
+        if (!later.length) return;
+        // The site reads the manifest's response itself, so this reads a copy.
+        get("manifest.json").then(function (got) { return got.ok ? got.clone().json() : null; }).then(function (manifest) {
+          var files = (manifest && manifest.files) || {};
+          // Once the site has started it fetches what it needs itself.
+          if (all.started) return;
+          // These are fetched at low priority, so they do not slow the site's own wasm.
+          later.forEach(function (path) { if (Object.prototype.hasOwnProperty.call(files, path)) get(path, "low"); });
+        }).catch(function () {});
+      };
+      all.config.then(start, function () { start(null); });
+    })();
+  </script>
   <link data-trunk rel="rust" data-bin="crusti" data-wasm-opt="z">
   <link data-trunk rel="css" href="style.css">
   <!-- Envoy's mark, from the CNCF's artwork (https://github.com/cncf/artwork), as the logo. -->

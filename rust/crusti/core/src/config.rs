@@ -58,7 +58,7 @@ pub const PREFIX: &str = "ci";
 
 /// Extracts the plugin name from a shipped plugin's file name, `plugin-<name>-<hash>.wasm`.
 /// The hash is hex.
-fn shipped_name(file: &str) -> Option<&str> {
+pub fn shipped_name(file: &str) -> Option<&str> {
     let (name, hash) = file.rsplit('/').next()?.strip_prefix("plugin-")?.strip_suffix(".wasm")?.rsplit_once('-')?;
     (!name.is_empty() && !hash.is_empty() && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some(name)
 }
