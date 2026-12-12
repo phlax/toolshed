@@ -1,0 +1,8 @@
+# Leptos erases the types of views when it is built with this, which makes the site's wasm
+# smaller. An erased element has all its attributes written again when it is drawn again in
+# place, where a typed one has only those that changed.
+#
+# Cargo ignores this when RUSTFLAGS is set in the environment, even to nothing, and when it
+# is run from outside this directory.
+[target.wasm32-unknown-unknown]
+rustflags = ["--cfg", "erase_components"]

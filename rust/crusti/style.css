@@ -482,7 +482,7 @@ footer .updated { margin: 0; color: var(--muted); font-size: 0.9em; }
 /* What changed when the data was updated, tinted, then fading back to how it is. Only the
    background, so nothing moves, and nothing at all for those who prefer less motion. */
 @media (prefers-reduced-motion: no-preference) {
-  .flash { animation: flash 1.5s ease-out; }
+  [data-flash] { animation: flash 1.5s ease-out; }
 }
 @keyframes flash {
   from { background-color: var(--flash); }

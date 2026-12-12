@@ -7,7 +7,7 @@ use leptos::prelude::*;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
-const CLASS: &str = "flash";
+const MARK: &str = "data-flash";
 
 thread_local! {
     /// Whether the data has been updated live since the page was loaded. Not owned by any part
@@ -70,8 +70,7 @@ pub fn rows<K: Into<String>>(list: &str, rows: impl IntoIterator<Item = (K, u64)
     CHANGES.with_borrow_mut(|changes| changes.rows(list, rows, js_sys::Date::now()))
 }
 
-/// Flashes an element as it is drawn, if `on`, as `use:flash=on`. Put it after the element's
-/// `class`, so that a new class does not take the flash away. It is started with the others
+/// Flashes an element as it is drawn, if `on`, as `use:flash=on`. It is started with the others
 /// drawn at the same time, once they are, by `start`, or, if the page is not shown, once it is.
 pub fn flash(element: web_sys::Element, on: bool) {
     if !on {
@@ -109,17 +108,21 @@ pub fn shown() {
     }
 }
 
-/// Flashes elements. An element drawn again in place may still have the class from before, so
-/// all of them have it taken away, then the layout is read, once for all of them, so that the
-/// browser sees it go, then it is put back, which starts the animation.
+/// Flashes elements, by an attribute that the styles animate. It is an attribute of its own,
+/// and not a class, because Leptos writes an element's `class` again when it draws the element
+/// again in place, which would take a class away and cut the flash short.
+///
+/// An element drawn again in place may still have the attribute from before, so all of them
+/// have it taken away, then the layout is read, once for all of them, so that the browser
+/// sees it go, then it is put back, which starts the animation.
 fn play(queued: &[web_sys::Element]) {
     for element in queued {
-        let _ = element.class_list().remove_1(CLASS);
+        let _ = element.remove_attribute(MARK);
     }
     if let Some(root) = super::window().document().and_then(|document| document.document_element()) {
         let _ = root.client_width();
     }
     for element in queued {
-        let _ = element.class_list().add_1(CLASS);
+        let _ = element.set_attribute(MARK, "");
     }
 }

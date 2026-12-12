@@ -1,5 +1,7 @@
 # The pages the site job looks at, as a browser shows them, from the reports there are now:
 # each by name, with its route (after `#/`), and what it must have, as a grep basic regex.
+# The empty comments Leptos marks places with (`<!---->`) are taken out of a page before it
+# is checked, so leave them out of what it must have.
 
 year:
   route: '2026'
@@ -27,7 +29,7 @@ trends:
   has: '<svg class="line"'
 runs:
   route: 'runs/2026-11/main?status=bad&workflow=Envoy%2FChecks'
-  has: '<td class="not-green"><div><a href="https://github.com/[^"]*/actions/runs/[0-9][0-9]*">\(<!---->\)*Envoy/Checks</a> [a-z]'
+  has: '<td class="not-green"><div><a href="https://github.com/[^"]*/actions/runs/[0-9][0-9]*">Envoy/Checks</a> [a-z]'
 tests:
   route: 'runs/2026-12-05/main'
   has: '<td class="tests"><span class="muted">[0-9][0-9]* passed</span>'
@@ -45,7 +47,7 @@ test:
 # as they are.
 logmark:
   route: 'test/test/extensions/dynamic_modules:abi_exports_test'
-  has: '<a class="log"[^>]*engflow\.com/[^>]*>\(<!---->\)*<span class="icon"><svg viewBox="0 120 700 460"'
+  has: '<a class="log"[^>]*engflow\.com/[^>]*><span class="icon"><svg viewBox="0 120 700 460"'
 testweeks:
   route: 'test/test/integration:multiplexed_upstream_integration_test'
   has: '<svg class="columns"'
@@ -57,7 +59,7 @@ allmonth:
   has: 'class="year month-grid"'
 allday:
   route: '2026-11-05'
-  has: '<a class="tab all current" href="#/2026-11-05"[^>]*>All branches\(<!---->\)*</a>'
+  has: '<a class="tab all current" href="#/2026-11-05"[^>]*>All branches</a>'
 titled:
   route: 'runs/2026-03/main'
   has: '<h1>March 2026 (Commits and runs)</h1>'
@@ -83,7 +85,7 @@ last30days:
   has: '<span class="crumb">30 days to [A-Z][a-z][a-z] [0-9][0-9]* [A-Z][a-z][a-z]</span>'
 oneworkflow:
   route: 'runs/2026-11/main?workflow=Envoy%2FmacOS'
-  has: '<td class="dots"><a class="[^"]*" href="[^"]*" title="Envoy/macOS: [a-z_][a-z_]*">\(<!---->\)*</a>\(<!---->\)*</td>'
+  has: '<td class="dots"><a class="[^"]*" href="[^"]*" title="Envoy/macOS: [a-z_][a-z_]*"></a></td>'
 search:
   route: 'search?q=deps'
   has: '<table class="list found">'
@@ -138,4 +140,4 @@ oncalled:
 # A branch which has no badges, whose search is still at the right.
 legacy:
   route: '2026/release/v1.36'
-  has: '<div class="badges">\(<!---->\)*</div>'
+  has: '<div class="badges"></div>'
