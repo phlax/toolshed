@@ -243,12 +243,19 @@ oncall badge --rotation <rotation.yaml> --tasks <tasks.json> --reports <director
 ```sh
 cargo test --locked
 cargo build --release --locked --bin oncall
-trunk build --release --locked --public-url ./ --dist "$SITE/ci"
+./build.sh "$SITE/ci"                           # add --for-release for the release build
 ./reports.sh <bucket> "$SITE"                   # the reports in a public GCS bucket, beside the site
 ./example.sh "$SITE" target/release/oncall      # an example rotation and tasks, if there are none
 python3 -m http.server -d "$SITE" 8000          # then http://localhost:8000/ci/index.html
 ./look.sh "$SITE" "$PAGES" pages.yaml           # screenshot and check each page in pages.yaml
 ```
+
+`build.sh` runs `trunk build`. With `--for-release` it also rebuilds Rust's standard library
+for size and makes a panic stop the wasm without a message. That makes the core and every
+plugin smaller, and takes longer. CI gives pushes to `main` the release build, and those are
+released. A pull request gets the quick build, and CI checks that it also builds as a release.
+To preview a pull request as a release build, give it the `crusti:release-build` label and run
+the `site` job again.
 
 `trunk serve` serves the site alone, for working on the pages; it finds the data at `../`
 unless a `config.json` says otherwise. `look.sh` needs `google-chrome`, `yq` and `jq`. The build
