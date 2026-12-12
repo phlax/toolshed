@@ -211,42 +211,9 @@ pub fn by_week(weeks: &[model::Week], branch: &str) -> Vec<Node> {
     vec![Node::Heading { text: name.into(), tone: view::Tone::Plain }, Node::Trend { name: name.into(), points: points.collect(), labels }]
 }
 
-/// The choices of a select, as (value, label), with the one chosen.
-pub fn options(choices: &[(String, String)], chosen: &str) -> impl IntoView + use<> {
-    choices
-        .iter()
-        .map(|(value, label)| {
-            let selected = value == chosen;
-            view! { <option value=value.clone() selected=selected>{label.clone()}</option> }
-        })
-        .collect_view()
-}
-
-/// The same, where each is its own label.
-pub fn named(names: &[String], chosen: &str) -> impl IntoView + use<> {
-    options(&names.iter().map(|name| (name.clone(), name.clone())).collect::<Vec<_>>(), chosen)
-}
-
 /// That something is being fetched.
 pub fn fetching(what: String) -> AnyView {
     view! { <p class="note">{format!("Fetching {what}…")}</p> }.into_any()
-}
-
-/// How many of a list are shown, and buttons to show more of them.
-pub fn more(shown: RwSignal<usize>, count: usize) -> impl IntoView {
-    let showing = shown.get().min(count);
-    let left = count - showing;
-    view! {
-        <p class="more">
-            <span class="muted">{format!("{showing} of {count}")}</span>
-            {(left > 0).then(|| view! {
-                <button on:click=move |_| shown.update(|n| *n = (*n + PAGE).min(count))>
-                    {format!("{} more", left.min(PAGE))}
-                </button>
-                <button on:click=move |_| shown.set(count)>"All"</button>
-            })}
-        </p>
-    }
 }
 
 /// What is after the `?` of the URL, which is how a page is filtered.

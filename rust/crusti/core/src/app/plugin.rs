@@ -9,8 +9,9 @@
 //! `View` or other plain data, and the core renders it. A plugin arrives after the first
 //! page is drawn, so whatever shows a slot is drawn again when a plugin arrives or stops.
 //!
-//! The core sends a plugin messages: when the reader follows a link that carries an `Action`,
-//! and when another tab changes what the plugin keeps (`store`).
+//! The core sends a plugin messages: when the reader uses what carries an `Action` (a link, a
+//! row that can be picked, a control, or a paging line), and when another tab changes what
+//! the plugin keeps (`store`).
 //!
 //! A plugin can ask other plugins for things, and answer what they ask: see `ask`.
 

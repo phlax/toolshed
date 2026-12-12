@@ -5,7 +5,7 @@ use super::render;
 use super::ui::{self, PAGE};
 use crate::model::{self, Allowed, Failure, FailureRow, Links};
 use crate::route;
-use crate::view::{Action, Cell, Head, Node, Shade, Table, Tone};
+use crate::view::{Action, Cell, Control, Head, Node, Shade, Table, Tone};
 use leptos::prelude::*;
 use std::sync::Arc;
 
@@ -78,6 +78,12 @@ impl Filter {
 
 /// The message a view sends to choose a workflow, or a job of it, whose failed runs to list.
 const CHOOSE: &str = "crusti/failed";
+/// The message a control of the failed runs sends: `set` says what to set, to `value`.
+const SET: &str = "crusti/failures";
+
+fn set(what: &str) -> Option<Action> {
+    Some(Action { name: SET.into(), args: serde_json::json!({ "set": what }) })
+}
 
 impl Filter {
     /// Takes the message that chooses a workflow or job. A table row carries it (`pick`), so
@@ -131,61 +137,52 @@ pub fn failure_table(links: &Links, failures: &[&Failure], allowed: &[&Failure],
         let rows = rows.clone();
         move || model::job_choices(rows.iter().filter(|row| filter.lists(row)), filter.allowed.get())
     };
-    let choices = job_choices.clone();
-    let controls = view! {
-        <div class="filters" data-filtered=move || route::with_query("", &filter.pairs())>
-            <select
-                aria-label="Workflow"
-                prop:value=move || filter.workflow.get().unwrap_or_default()
-                on:change:target=move |ev| {
-                    let value = ev.target().value();
-                    filter.choose((!value.is_empty()).then_some(value), None);
-                }
-            >
-                <option value="">"All workflows"</option>
-                {ui::named(&workflows, &filter.workflow.get_untracked().unwrap_or_default())}
-            </select>
-            <select
-                aria-label="Job"
-                prop:value=move || filter.job.get().unwrap_or_default()
-                on:change:target=move |ev| {
-                    let value = ev.target().value();
-                    filter.choose(filter.workflow.get_untracked(), (!value.is_empty()).then_some(value));
-                }
-            >
-                <option value="">"All jobs"</option>
-                {move || ui::named(&choices(), &filter.job.get_untracked().unwrap_or_default())}
-            </select>
-            <select
-                aria-label="Jobs which are allowed to fail"
-                prop:value=move || filter.allowed.get().value()
-                on:change:target=move |ev| {
-                    filter.allowed.set(Allowed::from_value(&ev.target().value()));
+    // The controls are a view. Each sends a message, which changes the filter here, and
+    // whatever reads the filter is drawn again.
+    {
+        let job_choices = job_choices.clone();
+        super::plugin::handle(SET, move |args| {
+            let value = args.get("value");
+            let chosen = value.and_then(|value| value.as_str()).filter(|value| !value.is_empty()).map(str::to_string);
+            match args.get("set").and_then(|set| set.as_str()) {
+                Some("workflow") => filter.choose(chosen, None),
+                Some("job") => filter.choose(filter.workflow.get_untracked(), chosen),
+                Some("allowed") => {
+                    filter.allowed.set(Allowed::from_value(chosen.as_deref().unwrap_or_default()));
                     filter.shown.set(PAGE);
                     // A job which is not of those listed now is no longer chosen.
                     if filter.job.get_untracked().is_some_and(|job| !job_choices().contains(&job)) {
                         filter.job.set(None);
                     }
                 }
-            >
-                {ui::options(
-                    &Allowed::ALL.map(|a| (a.value().to_string(), a.label().to_string())),
-                    filter.allowed.get_untracked().value(),
-                )}
-            </select>
-            <button
-                class=move || {
-                    let chosen = filter.workflow.get().is_some()
-                        || filter.job.get().is_some()
-                        || filter.allowed.get() != Allowed::default();
-                    if chosen { "" } else { "hidden" }
-                }
-                on:click=move |_| {
+                Some("clear") => {
                     filter.allowed.set(Allowed::default());
                     filter.choose(None, None);
                 }
-            >"Clear"</button>
-        </div>
+                Some("shown") => {
+                    // No number is all of them, however many there come to be.
+                    filter.shown.set(value.and_then(|value| value.as_u64()).map_or(usize::MAX, |shown| shown as usize));
+                }
+                _ => {}
+            }
+        });
+    }
+    let controls = move || {
+        let listing = |all: &str, names: &[String]| std::iter::once((String::new(), all.to_string())).chain(names.iter().map(|name| (name.clone(), name.clone()))).collect();
+        let allowed = filter.allowed.get();
+        let chosen = filter.workflow.get().is_some() || filter.job.get().is_some() || allowed != Allowed::default();
+        let controls = vec![
+            Control::Choice { label: "Workflow".into(), options: listing("All workflows", &workflows), chosen: filter.workflow.get().unwrap_or_default(), act: set("workflow") },
+            Control::Choice { label: "Job".into(), options: listing("All jobs", &job_choices()), chosen: filter.job.get().unwrap_or_default(), act: set("job") },
+            Control::Choice {
+                label: "Jobs which are allowed to fail".into(),
+                options: Allowed::ALL.map(|allowed| (allowed.value().to_string(), allowed.label().to_string())).into(),
+                chosen: allowed.value().to_string(),
+                act: set("allowed"),
+            },
+            Control::Button { text: "Clear".into(), title: String::new(), act: set("clear"), chosen: false, hidden: !chosen },
+        ];
+        vec![Node::Filters { controls, query: route::with_query("", &filter.pairs()) }]
     };
 
     let links = links.clone();
@@ -219,5 +216,7 @@ pub fn failure_table(links: &Links, failures: &[&Failure], allowed: &[&Failure],
         let head = ["Committed (UTC)", "Commit", "Workflow", "Failed jobs", ""].into_iter().map(|text| Head { text: text.into(), name: if text == "Failed jobs" { "jobs".into() } else { String::new() }, ..Head::default() }).collect();
         vec![Node::Table(Table { head, rows: body, name: "failures".into(), faded, ..Table::default() })]
     };
-    view! { {controls} {render::live(listed)} {move || ui::more(filter.shown, matching.get())} }.into_any()
+    let more = move || vec![Node::More { shown: filter.shown.get(), of: matching.get(), step: PAGE, act: set("shown") }];
+    // Each part is its own view, so that a change draws again only the part that reads it.
+    view! { {render::live(controls)} {render::live(listed)} {render::live(more)} }.into_any()
 }
